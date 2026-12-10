@@ -141,22 +141,22 @@ async function generateSummary(
   timeLabel: string,
   timeoutMs: number,
 ) {
-  // Give Ollama factual sentences to compose so its output cannot add unsupported conditions.
-  const statements = [
-    ...fields.slice(0, -1).flatMap(({ name, value }) => value === "Unavailable"
-      ? []
-      : [`${name} is forecast at ${value}.`]),
-    hour.precipitation == null
-      ? "The model has no precipitation estimate for this hour."
-      : hour.precipitation === 0
-        ? "No precipitation is forecast during this hour."
-        : `The model forecasts ${measurement(hour.precipitation, " mm")} of precipitation during this hour.`,
-  ];
+  const precipitation = hour.precipitation == null
+    ? "The model has no precipitation estimate for this hour."
+    : hour.precipitation === 0
+      ? "No precipitation is forecast during this hour."
+      : `The model forecasts ${measurement(hour.precipitation, " mm")} of precipitation during this hour.`;
+  const conditions = fields.slice(0, -1).flatMap(({ name, value }) => value === "Unavailable"
+    ? []
+    : [`${name} is forecast at ${value}.`]);
+  if (conditions.length === 0) return precipitation;
+
+  // Keep precipitation in every bulletin while Ollama selects a relevant fact to highlight.
   const prompt = [
-    `Compose a short Colombo weather update for ${timeLabel} Sri Lanka time from these numerical forecast facts.`,
-    "Include the precipitation sentence and, when useful, one other sentence about conditions at the end of the hour.",
-    "Choose only from the supplied statements using their wording exactly. Return them in reading order in a JSON sentences array.",
-    JSON.stringify(statements),
+    `Choose one useful detail for a Colombo forecast for ${timeLabel} Sri Lanka time.`,
+    `The bulletin already says: ${precipitation}`,
+    'Return the most useful additional fact in the JSON "sentence" field. Copy it exactly from this list.',
+    JSON.stringify(conditions),
   ].join("\n");
   const { text } = await generateOllamaText(prompt, {
     model: process.env.OLLAMA_FORECAST_MODEL?.trim(),
@@ -164,25 +164,17 @@ async function generateSummary(
     format: {
       type: "object",
       properties: {
-        sentences: {
-          type: "array",
-          minItems: 1,
-          maxItems: 2,
-          items: { type: "string", enum: statements },
-        },
+        sentence: { type: "string", enum: conditions },
       },
-      required: ["sentences"],
+      required: ["sentence"],
     },
   });
-  const result: { sentences?: unknown } | null = JSON.parse(text);
-  const sentences = result?.sentences;
-  if (!Array.isArray(sentences) || sentences.length < 1 || sentences.length > 2 ||
-      new Set(sentences).size !== sentences.length ||
-      !sentences.every((sentence) => typeof sentence === "string" && statements.includes(sentence)) ||
-      !sentences.includes(statements[statements.length - 1])) {
+  const result: { sentence?: unknown } | null = JSON.parse(text);
+  const sentence = result?.sentence;
+  if (typeof sentence !== "string" || !conditions.includes(sentence)) {
     throw new Error("Ollama returned an invalid forecast summary.");
   }
-  return sentences.join(" ");
+  return `${precipitation} ${sentence}`;
 }
 
 async function checkHourlyForecast(settings: Webhook) {
