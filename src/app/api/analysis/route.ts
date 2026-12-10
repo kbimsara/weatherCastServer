@@ -1,5 +1,5 @@
 import { ForecastFrameNotFoundError, getForecastFrame } from "@/lib/weather-map";
-import { analyzeForecastFrame, getVisionSettings, VisionError } from "@/lib/vision";
+import { analyzeForecastFrame, getVisionConfiguration, VisionError } from "@/lib/vision";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -41,8 +41,11 @@ async function readFrameTime(request: Request): Promise<string | null> {
   }
 }
 
-export function GET() {
-  return Response.json({ available: getVisionSettings() !== null }, { headers: NO_STORE });
+export async function GET() {
+  const config = await getVisionConfiguration();
+  const model = config.settings?.model ?? null;
+  const reason = config.settings ? undefined : config.message;
+  return Response.json({ available: config.settings !== null, provider: config.provider, model, reason }, { headers: NO_STORE });
 }
 
 export async function POST(request: Request) {
@@ -52,12 +55,12 @@ export async function POST(request: Request) {
   const at = await readFrameTime(request);
   if (!at) return errorResponse("Choose an available forecast frame in Sri Lanka time.", 400);
 
-  const settings = getVisionSettings();
-  if (!settings) return errorResponse("Image analysis requires an enabled Gemini API key on the server.", 503);
+  const config = await getVisionConfiguration();
+  if (!config.settings) return errorResponse(config.message, 503);
 
   try {
     const frame = await getForecastFrame(at);
-    const analysis = await analyzeForecastFrame(frame, settings);
+    const analysis = await analyzeForecastFrame(frame, config.settings);
     return Response.json(analysis, { headers: NO_STORE });
   } catch (error) {
     if (error instanceof ForecastFrameNotFoundError) {

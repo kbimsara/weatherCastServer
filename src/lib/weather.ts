@@ -1,4 +1,7 @@
 import type { Forecast, WeatherValue } from "./weather-types";
+import { createWeatherStore, WeatherUpstreamError } from "./weather-store";
+
+export { WeatherUpstreamError } from "./weather-store";
 
 export const COLOMBO = {
   name: "Colombo",
@@ -11,18 +14,17 @@ export const COLOMBO = {
 export const FORECAST_HOURS = 24;
 export const COLOMBO_OFFSET = "+05:30";
 
+const HOUR_MS = 60 * 60 * 1000;
+export const COLOMBO_OFFSET_MS = 5.5 * HOUR_MS;
 const SOURCE = {
   name: "Open-Meteo",
   model: "DWD ICON Global",
   url: "https://open-meteo.com/en/docs/dwd-api",
 };
-const FORECAST_CACHE_MS = 10 * 60 * 1000;
-const RETRY_MS = 60 * 1000;
-
-const HOURLY_VARIABLES =
-  "temperature_2m,precipitation,relative_humidity_2m,wind_speed_10m,weather_code";
+const HOURLY_VARIABLES = "temperature_2m,precipitation,relative_humidity_2m,wind_speed_10m,"
+  + "weather_code,wind_direction_10m,surface_pressure";
 const CURRENT_VARIABLES =
-  HOURLY_VARIABLES + ",apparent_temperature,wind_direction_10m,surface_pressure,is_day";
+  HOURLY_VARIABLES + ",apparent_temperature,is_day";
 const DAILY_VARIABLES = "temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code";
 const LOCAL_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 
@@ -35,13 +37,6 @@ type OpenMeteoForecast = {
   hourly: OpenMeteoSeries;
   daily: OpenMeteoSeries;
 };
-
-export class WeatherUpstreamError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "WeatherUpstreamError";
-  }
-}
 
 export async function fetchOpenMeteo<T>(params: Record<string, string>): Promise<T> {
   const apiKey = process.env.OPEN_METEO_API_KEY?.trim();
@@ -72,43 +67,6 @@ export async function fetchOpenMeteo<T>(params: Record<string, string>): Promise
   }
 }
 
-// Share in-flight requests and briefly hold failures to respect provider quotas.
-export function cacheWeatherFor<T>(load: () => Promise<T>, ttl: number, staleFor = 0): () => Promise<T> {
-  let cached: { value: T; loadedAt: number } | undefined;
-  let pending: Promise<T> | undefined;
-  let failed: { error: unknown; retryAfter: number } | undefined;
-
-  return async () => {
-    const now = Date.now();
-    if (cached && now - cached.loadedAt < ttl) {
-      return cached.value;
-    }
-    if (failed && now < failed.retryAfter) {
-      if (cached && now - cached.loadedAt < ttl + staleFor) {
-        return cached.value;
-      }
-      throw failed.error;
-    }
-    pending ??= load()
-      .then((value) => {
-        cached = { value, loadedAt: Date.now() };
-        failed = undefined;
-        return value;
-      })
-      .catch((error: unknown) => {
-        failed = { error, retryAfter: Date.now() + RETRY_MS };
-        if (cached && Date.now() - cached.loadedAt < ttl + staleFor) {
-          return cached.value;
-        }
-        throw error;
-      })
-      .finally(() => {
-        pending = undefined;
-      });
-    return pending;
-  };
-}
-
 export function weatherValue(value: unknown): WeatherValue {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
@@ -122,7 +80,9 @@ function colomboTime(time: string): string {
   return `${time}:00${COLOMBO_OFFSET}`;
 }
 
-async function fetchForecast(): Promise<Forecast> {
+type ForecastSnapshot = Omit<Forecast, "mapTimes">;
+
+async function fetchForecast(): Promise<ForecastSnapshot> {
   const data = await fetchOpenMeteo<OpenMeteoForecast>({
     latitude: String(COLOMBO.latitude),
     longitude: String(COLOMBO.longitude),
@@ -147,17 +107,6 @@ async function fetchForecast(): Promise<Forecast> {
     throw new WeatherUpstreamError("Open-Meteo returned an incomplete Colombo forecast.");
   }
 
-  const nextHours = hourly.time.slice(start, start + FORECAST_HOURS).map((time, offset) => {
-    const index = start + offset;
-    return {
-      time: colomboTime(time),
-      temperature: atIndex(hourly.temperature_2m, index),
-      precipitation: atIndex(hourly.precipitation, index),
-      humidity: atIndex(hourly.relative_humidity_2m, index),
-      windSpeed: atIndex(hourly.wind_speed_10m, index),
-      weatherCode: atIndex(hourly.weather_code, index),
-    };
-  });
   const isDay = weatherValue(current.is_day);
 
   return {
@@ -176,7 +125,16 @@ async function fetchForecast(): Promise<Forecast> {
       weatherCode: weatherValue(current.weather_code),
       isDay: isDay === null ? null : isDay === 1,
     },
-    hourly: nextHours,
+    hourly: hourly.time.map((time, index) => ({
+      time: colomboTime(time),
+      temperature: atIndex(hourly.temperature_2m, index),
+      precipitation: atIndex(hourly.precipitation, index),
+      humidity: atIndex(hourly.relative_humidity_2m, index),
+      windSpeed: atIndex(hourly.wind_speed_10m, index),
+      windDirection: atIndex(hourly.wind_direction_10m, index),
+      pressure: atIndex(hourly.surface_pressure, index),
+      weatherCode: atIndex(hourly.weather_code, index),
+    })),
     daily: daily.time.map((date, index) => ({
       date,
       temperatureMax: atIndex(daily.temperature_2m_max, index),
@@ -184,8 +142,27 @@ async function fetchForecast(): Promise<Forecast> {
       precipitation: atIndex(daily.precipitation_sum, index),
       weatherCode: atIndex(daily.weather_code, index),
     })),
-    mapTimes: nextHours.map((hour) => hour.time),
   };
 }
 
-export const getForecast = cacheWeatherFor(fetchForecast, FORECAST_CACHE_MS, 2 * 60 * 60 * 1000);
+const forecastStore = createWeatherStore("colombo-forecast", fetchForecast);
+
+export const startForecastRefresh = forecastStore.start;
+
+export async function getForecast(): Promise<Forecast> {
+  const snapshot = await forecastStore.get();
+  const colomboHour = Math.floor((Date.now() + COLOMBO_OFFSET_MS) / HOUR_MS) * HOUR_MS;
+  const from = new Date(colomboHour).toISOString().slice(0, 16);
+  const until = new Date(colomboHour + FORECAST_HOURS * HOUR_MS).toISOString().slice(0, 16);
+  const hourly = snapshot.hourly.filter(({ time }) => {
+    const slot = time.slice(0, 16);
+    return slot >= from && slot < until;
+  });
+
+  return {
+    ...snapshot,
+    hourly,
+    daily: snapshot.daily.filter(({ date }) => date >= from.slice(0, 10)),
+    mapTimes: hourly.map(({ time }) => time),
+  };
+}

@@ -6,6 +6,8 @@ export type HourlyWeather = {
   precipitation: WeatherValue;
   humidity: WeatherValue;
   windSpeed: WeatherValue;
+  windDirection?: WeatherValue;
+  pressure?: WeatherValue;
   weatherCode: WeatherValue;
 };
 

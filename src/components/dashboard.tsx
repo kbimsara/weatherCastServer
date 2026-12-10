@@ -12,28 +12,43 @@ import { localDate, localTime } from "./weather-display";
 
 type Analysis = { analysis: string; model: string; at: string; createdAt: string };
 type AnalysisFailure = { key: string; message: string };
-type AnalysisAvailability = "checking" | "ready" | "unconfigured" | "unavailable";
+type AnalysisProvider = "gemini" | "ollama";
+type AnalysisAvailability = {
+  status: "checking" | "ready" | "unconfigured" | "unavailable";
+  provider?: AnalysisProvider | null;
+  reason?: string;
+};
 type ForecastRequest = { forecast?: Forecast; loading: boolean; error?: string };
 
 const fallbackWeatherError = "The ICON forecast is temporarily unavailable.";
 
-function AnalysisPanel({ time, available, pending, result, error, onAnalyze }: {
+function AnalysisPanel({ time, availability, pending, result, error, onAnalyze }: {
   time?: string;
-  available: AnalysisAvailability;
+  availability: AnalysisAvailability;
   pending: boolean;
   result?: Analysis;
   error?: string;
   onAnalyze: () => void;
 }) {
-  const status = pending ? "Analyzing frame" : {
-    ready: "Gemini vision", unconfigured: "Setup required", unavailable: "Unavailable", checking: "Checking availability",
-  }[available];
+  const { status, provider, reason } = availability;
+  const providerLabel = provider === "ollama" ? "Ollama vision" : provider === "gemini" ? "Gemini vision" : "Vision analysis";
+  const statusLabel = pending ? "Analyzing frame" : {
+    ready: providerLabel,
+    unconfigured: provider === "ollama" ? "Ollama unavailable" : "Setup required",
+    unavailable: "Unavailable",
+    checking: "Checking availability",
+  }[status];
+  const setupMessage = reason ?? (provider === "ollama"
+    ? "Check that WeatherCast can reach Ollama and that Ollama has a vision-capable model installed."
+    : provider === "gemini"
+      ? <>Enable Gemini usage and set <code>GEMINI_API_KEY</code> on the server.</>
+      : <>Choose <code>ollama</code> or <code>gemini</code> for <code>VISION_PROVIDER</code> on the server.</>);
 
   return (
     <aside className="surface analysis-panel" aria-labelledby="analysis-title">
       <div className="analysis-top">
         <span className="analysis-icon"><Sparkles size={23} strokeWidth={1.65} aria-hidden="true" /></span>
-        <span className="analysis-status"><span className={available === "ready" ? "available-dot" : undefined} />{status}</span>
+        <span className="analysis-status"><span className={status === "ready" ? "available-dot" : undefined} />{statusLabel}</span>
       </div>
       <h2 id="analysis-title">AI map analysis</h2>
       <p className="analysis-intro">Interpret the rainfall pattern in the selected forecast image.</p>
@@ -55,12 +70,12 @@ function AnalysisPanel({ time, available, pending, result, error, onAnalyze }: {
         ) : (
           <div className="analysis-empty">
             <ScanLine size={24} strokeWidth={1.35} aria-hidden="true" />
-            <p>{available === "unconfigured" ? <>Set <code>GEMINI_API_KEY</code> on the server to enable analysis.</> : available === "unavailable" ? "Image analysis is temporarily unavailable." : "The interpretation appears here after you analyze a frame."}</p>
+            <p>{status === "unconfigured" ? setupMessage : status === "unavailable" ? "Image analysis is temporarily unavailable." : "The interpretation appears here after you analyze a frame."}</p>
           </div>
         )}
       </div>
 
-      <button className="analyze-button" type="button" disabled={!time || available !== "ready" || pending || !!result} onClick={onAnalyze}>
+      <button className="analyze-button" type="button" disabled={!time || status !== "ready" || pending || !!result} onClick={onAnalyze}>
         {pending ? <RefreshCw className="spin" size={16} aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}
         {pending ? "Analyzing…" : result ? "Frame analyzed" : "Analyze frame"}
       </button>
@@ -72,22 +87,45 @@ export function Dashboard() {
   const [{ forecast, loading, error }, setWeather] = useState<ForecastRequest>({ loading: true });
   const [selectedTime, setSelectedTime] = useState<string>();
   const [playing, setPlaying] = useState(false);
-  const [analysisAvailable, setAnalysisAvailable] = useState<AnalysisAvailability>("checking");
+  const [analysisAvailability, setAnalysisAvailability] = useState<AnalysisAvailability>({ status: "checking" });
   const [analyses, setAnalyses] = useState<Record<string, Analysis>>({});
   const [pendingFrame, setPendingFrame] = useState<string>();
   const [analysisFailure, setAnalysisFailure] = useState<AnalysisFailure>();
   const activeRefresh = useRef<AbortController | null>(null);
+  const activeAnalysisCheck = useRef<AbortController | null>(null);
 
   const times = forecast?.mapTimes ?? [];
   const index = Math.max(0, selectedTime ? times.indexOf(selectedTime) : 0);
   const frame = times[index];
   const frameKey = frame ? `${forecast?.fetchedAt}/${frame}` : undefined;
 
+  const refreshAnalysisAvailability = useCallback(async () => {
+    if (activeAnalysisCheck.current) return;
+    const controller = new AbortController();
+    activeAnalysisCheck.current = controller;
+
+    try {
+      const response = await fetch("/api/analysis", { cache: "no-store", signal: controller.signal });
+      if (!response.ok) throw new Error("Analysis availability check failed.");
+      const { available, provider, reason } = await response.json() as {
+        available: boolean;
+        provider: AnalysisProvider | null;
+        reason?: string;
+      };
+      if (!controller.signal.aborted) setAnalysisAvailability({ status: available ? "ready" : "unconfigured", provider, reason });
+    } catch {
+      if (!controller.signal.aborted) setAnalysisAvailability({ status: "unavailable" });
+    } finally {
+      if (activeAnalysisCheck.current === controller) activeAnalysisCheck.current = null;
+    }
+  }, []);
+
   const refresh = useCallback(async () => {
     activeRefresh.current?.abort();
     const controller = new AbortController();
     activeRefresh.current = controller;
     setWeather((previous) => ({ ...previous, loading: true, error: undefined }));
+    void refreshAnalysisAvailability();
 
     try {
       const response = await fetch("/api/weather", { cache: "no-store", signal: controller.signal });
@@ -99,26 +137,18 @@ export function Dashboard() {
         setWeather((previous) => ({ ...previous, loading: false, error: fallbackWeatherError }));
       }
     }
-  }, []);
+  }, [refreshAnalysisAvailability]);
 
   useEffect(() => {
     const startup = window.setTimeout(() => { void refresh(); }, 0);
     const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 10 * 60 * 1000);
-    const controller = new AbortController();
-
-    void fetch("/api/analysis", { cache: "no-store", signal: controller.signal })
-      .then((response) => {
-        if (!response.ok) throw new Error("Analysis availability check failed.");
-        return response.json() as Promise<{ available: boolean }>;
-      })
-      .then(({ available }) => setAnalysisAvailable(available ? "ready" : "unconfigured"))
-      .catch(() => { if (!controller.signal.aborted) setAnalysisAvailable("unavailable"); });
 
     return () => {
       window.clearTimeout(startup);
       window.clearInterval(timer);
       activeRefresh.current?.abort();
-      controller.abort();
+      activeAnalysisCheck.current?.abort();
+      activeAnalysisCheck.current = null;
     };
   }, [refresh]);
 
@@ -139,7 +169,7 @@ export function Dashboard() {
   }
 
   async function runAnalysis() {
-    if (!frame || !frameKey || pendingFrame || analysisAvailable !== "ready") return;
+    if (!frame || !frameKey || pendingFrame || analysisAvailability.status !== "ready") return;
     setPlaying(false);
     setPendingFrame(frame);
     setAnalysisFailure(undefined);
@@ -204,7 +234,7 @@ export function Dashboard() {
           }} />
           <AnalysisPanel
             time={frame}
-            available={analysisAvailable}
+            availability={analysisAvailability}
             pending={!!pendingFrame}
             result={frameKey ? analyses[frameKey] : undefined}
             error={analysisFailure?.key === frameKey ? analysisFailure?.message : undefined}

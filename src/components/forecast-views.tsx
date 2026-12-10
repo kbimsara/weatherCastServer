@@ -1,5 +1,5 @@
 import {
-  ArrowDownRight, ArrowUpRight, ChevronLeft, ChevronRight, CloudRain, Droplets, Gauge,
+  ArrowDownRight, ArrowUpRight, ChevronLeft, ChevronRight, Clock3, Droplets, Gauge,
   Pause, Play, Thermometer, Wind,
 } from "lucide-react";
 import { useState } from "react";
@@ -151,6 +151,14 @@ export function RainChart({ hourly, selected, onSelect }: {
   const values = hourly.map(({ precipitation }) => precipitation ?? 0);
   const max = Math.max(1, Math.ceil(Math.max(0, ...values) / 4) * 4);
   const selectedHour = hourly.find(({ time }) => time === selected);
+  const wind = direction(selectedHour?.windDirection);
+  const readings = selectedHour && [
+    { label: "Temperature", value: selectedHour.temperature, unit: "°C" },
+    { label: "Pressure", value: selectedHour.pressure, unit: "hPa" },
+    { label: "Humidity", value: selectedHour.humidity, unit: "%" },
+    { label: "Wind", value: selectedHour.windSpeed, unit: wind ? `km/h ${wind}` : "km/h" },
+    { label: "Precipitation", value: selectedHour.precipitation, unit: "mm" },
+  ];
 
   return (
     <section className="surface chart-panel" id="hourly" aria-labelledby="hourly-title">
@@ -159,7 +167,7 @@ export function RainChart({ hourly, selected, onSelect }: {
           <h2 id="hourly-title">Hourly precipitation</h2>
           <p>Forecast rainfall in Colombo</p>
         </div>
-        {selectedHour && <div className="chart-reading"><CloudRain size={15} aria-hidden="true" /> {displayValue(selectedHour.precipitation)} mm <span>at {localTime(selectedHour.time)}</span></div>}
+        {selectedHour && <div className="chart-reading"><Clock3 size={15} aria-hidden="true" /> Hour ending {localTime(selectedHour.time)}</div>}
       </div>
       {hourly.length ? (
         <div className="rain-chart" style={{ "--chart-count": hourly.length } as React.CSSProperties}>
@@ -186,6 +194,16 @@ export function RainChart({ hourly, selected, onSelect }: {
           </div>
         </div>
       ) : <div className="chart-empty">Hourly forecast unavailable</div>}
+      {readings && (
+        <dl className="selected-weather" aria-label="Weather for the selected hour">
+          {readings.map(({ label, value, unit }) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{displayValue(value)} <span>{unit}</span></dd>
+            </div>
+          ))}
+        </dl>
+      )}
     </section>
   );
 }

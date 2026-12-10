@@ -2,19 +2,18 @@ import sharp from "sharp";
 import {
   COLOMBO,
   COLOMBO_OFFSET,
-  cacheWeatherFor,
   fetchOpenMeteo,
   getForecast,
   weatherValue,
   WeatherUpstreamError,
 } from "./weather";
 import { MAP_VIEW, SRI_LANKA_BOUNDARIES, SRI_LANKA_COAST } from "./weather-geography";
+import { createWeatherStore } from "./weather-store";
 import { RAIN_BANDS, type WeatherValue } from "./weather-types";
 
 const { width, plotHeight, height, west, east, south, north } = MAP_VIEW;
 const GRID_COLUMNS = 12;
 const GRID_ROWS = 8;
-const GRID_CACHE_MS = 30 * 60 * 1000;
 const RAIN_WIDTH = 320;
 const RAIN_HEIGHT = 164;
 const FRAME_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::00)?\+05:30$/;
@@ -24,8 +23,9 @@ const palette = RAIN_BANDS.map(({ color, threshold }) => {
   return { threshold, red: rgb >>> 16, green: (rgb >>> 8) & 255, blue: rgb & 255 };
 }).reverse();
 
-type ForecastFrame = { png: Buffer; at: string; updatedAt: string };
+type ForecastMap = { png: Buffer; at: string; updatedAt: string };
 type RainSeries = { hourly?: { time?: string[]; precipitation?: unknown[] } } | null;
+type RainGrid = { byPoint: WeatherValue[][]; times: string[]; updatedAt: string };
 
 export class ForecastFrameNotFoundError extends Error {
   constructor() {
@@ -159,7 +159,7 @@ async function makeFrame(values: WeatherValue[], time: string) {
     .toBuffer();
 }
 
-const getGrid = cacheWeatherFor(async () => {
+async function fetchRainGrid(): Promise<RainGrid> {
   const latitude: string[] = [];
   const longitude: string[] = [];
   for (let row = 0; row < GRID_ROWS; row++) {
@@ -178,7 +178,7 @@ const getGrid = cacheWeatherFor(async () => {
     forecast_days: "3",
   });
   const first = samples?.[0]?.hourly?.time;
-  if (!Array.isArray(samples) || samples.length !== latitude.length || !Array.isArray(first)) {
+  if (!Array.isArray(samples) || samples.length !== latitude.length || !Array.isArray(first) || !first.length) {
     throw new WeatherUpstreamError("Open-Meteo returned an incomplete precipitation grid.");
   }
   const byPoint = samples.map((sample) => {
@@ -197,11 +197,16 @@ const getGrid = cacheWeatherFor(async () => {
 
   return {
     byPoint,
+    times: first,
     updatedAt: new Date().toISOString(),
-    hourIndex: new Map(first.map((time, index) => [time, index])),
-    frames: new Map<string, Promise<ForecastFrame>>(),
   };
-}, GRID_CACHE_MS, 2 * 60 * 60 * 1000);
+}
+
+const gridStore = createWeatherStore("regional-rain-grid", fetchRainGrid);
+
+export const startRainGridRefresh = gridStore.start;
+
+let rendered = { updatedAt: "", frames: new Map<string, Promise<ForecastMap>>() };
 
 let basePng: Promise<Buffer> | undefined;
 
@@ -213,7 +218,7 @@ export function getWeatherBasemap(): Promise<Buffer> {
   return basePng;
 }
 
-export async function getForecastFrame(at?: string, hour = 0): Promise<ForecastFrame> {
+export async function getForecastFrame(at?: string, hour = 0) {
   if (at && !FRAME_TIME.test(at)) {
     throw new ForecastFrameNotFoundError();
   }
@@ -223,18 +228,23 @@ export async function getForecastFrame(at?: string, hour = 0): Promise<ForecastF
     throw new ForecastFrameNotFoundError();
   }
 
-  const grid = await getGrid();
-  const index = grid.hourIndex.get(time.slice(0, 16));
-  if (index === undefined) {
+  const grid = await gridStore.get();
+  const index = grid.times.indexOf(time.slice(0, 16));
+  if (index < 0) {
     throw new WeatherUpstreamError("Open-Meteo has not supplied a map for the selected time.");
   }
 
-  let frame = grid.frames.get(time);
+  if (rendered.updatedAt !== grid.updatedAt) {
+    rendered = { updatedAt: grid.updatedAt, frames: new Map() };
+  }
+  const { frames } = rendered;
+  let frame = frames.get(time);
   if (!frame) {
     const values = grid.byPoint.map((samples) => samples[index]);
     frame = makeFrame(values, time).then((png) => ({ png, at: time, updatedAt: grid.updatedAt }));
-    grid.frames.set(time, frame);
-    frame.catch(() => grid.frames.delete(time));
+    frames.set(time, frame);
+    frame.catch(() => frames.delete(time));
   }
-  return frame;
+  const colomboPrecipitation = forecast.hourly.find((entry) => entry.time === time)?.precipitation ?? null;
+  return { ...await frame, colomboPrecipitation };
 }

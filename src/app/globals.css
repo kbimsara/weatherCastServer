@@ -132,7 +132,10 @@ a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid 
 
 .chart-panel, .daily-panel { min-height: 224px; }
 .chart-reading { display: flex; align-items: center; gap: 5px; color: #bbdeef; font: 11px var(--font-mono); white-space: nowrap; }
-.chart-reading > span { color: var(--muted); }
+.selected-weather { display: grid; grid-template-columns: repeat(auto-fit, minmax(98px, 1fr)); gap: 10px 16px; border-top: 1px solid var(--line); padding: 12px 18px 16px; margin: 0; }
+.selected-weather dt { color: var(--muted); font-size: 11px; }
+.selected-weather dd { margin: 3px 0 0; color: var(--text); font: 14px var(--font-mono); }
+.selected-weather dd span { color: var(--muted); font-size: 10px; }
 .rain-chart { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 116px min-content; gap: 7px 10px; margin: 1px 17px 15px; }
 .chart-scale { display: flex; flex-direction: column; justify-content: space-between; align-items: end; padding-bottom: 2px; color: var(--quiet); font: 9px var(--font-mono); white-space: nowrap; }
 .chart-bars, .chart-hours { display: grid; grid-template-columns: repeat(var(--chart-count), minmax(0, 1fr)); }
@@ -205,7 +208,7 @@ a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid 
   .legend-title small { display: block; margin: 2px 0 0; }
   .timeline { padding: 10px 13px 12px; }
   .chart-reading { font-size: 10px; }
-  .chart-reading > span { display: none; }
+  .selected-weather { padding-inline: 13px; }
   .rain-chart { margin-inline: 12px; }
   .site-footer { flex-direction: column; }
 }
