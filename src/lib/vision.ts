@@ -248,7 +248,7 @@ async function requestOllamaCompletion(
       stream: false,
       think: false,
       keep_alive: process.env.OLLAMA_KEEP_ALIVE?.trim() || undefined,
-      options: { num_ctx: 4096, num_predict: image ? 256 : 192, temperature: 0.2 },
+      options: { num_ctx: 2048, num_predict: image ? 100 : 192, temperature: 0.2 },
     }),
   }).catch((error: unknown) => {
     if (error instanceof Error && error.name === "TimeoutError") throw error;
@@ -350,7 +350,9 @@ export function analyzeForecastFrame(
       : []),
     "If rainfall near Colombo is absent or the image is ambiguous, say so. Describe this one model prediction and its uncertainty.",
     "Do not infer movement, measured rainfall, official watches, or street-level conditions from a single forecast frame.",
-    "Write one concise paragraph in plain English, under 95 words.",
+    settings.provider === "ollama"
+      ? "Reply in one or two short plain-English sentences, using at most 35 words."
+      : "Write one concise paragraph in plain English, under 95 words.",
   ].join(" ");
   const hash = createHash("sha256");
   // Gemini was the only provider before Ollama, so its cache entries use the unprefixed key.
