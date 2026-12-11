@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import type { Collection } from "mongodb";
+import sharp from "sharp";
 import { getMongoDatabase } from "@/lib/mongodb";
 import { discoverOllamaModel, type OllamaCapability, parseOllamaBaseUrl } from "@/lib/ollama";
 
@@ -51,6 +52,23 @@ const DAILY_LIMIT = 20;
 const OLLAMA_TIMEOUT_MS = 120_000;
 const START_INTERVAL_MS = 10_000;
 const DAY_MS = 86_400_000;
+const OLLAMA_MAP_PROMPT = [
+  "This is a precipitation forecast map for western Sri Lanka.",
+  "Bright cyan, blue, purple, orange, and yellow patches show precipitation. Ignore the legend at the bottom, and treat the dark land and ocean as background.",
+  "Select where patches appear: inland, offshore, both, none, or unclear.",
+].join(" ");
+const RAIN_PATTERN_TEXT = new Map([
+  ["inland", "The map suggests precipitation mainly over land."],
+  ["offshore", "The map suggests precipitation mainly offshore."],
+  ["both", "The map suggests precipitation over land and offshore."],
+  ["none", "The map suggests no distinct bands of precipitation in the area shown."],
+  ["unclear", "The regional precipitation pattern is unclear in this frame."],
+]);
+const RAIN_PATTERN_FORMAT = {
+  type: "object",
+  properties: { pattern: { type: "string", enum: [...RAIN_PATTERN_TEXT.keys()] } },
+  required: ["pattern"],
+};
 const memoryCache = new Map<string, AnalysisRecord>();
 const pending = new Map<string, Promise<ImageAnalysis>>();
 let atlasCollection: Promise<Collection<AnalysisRecord>> | undefined;
@@ -286,9 +304,17 @@ async function requestOllamaCompletion(
 }
 
 async function requestAnalysis(frame: ForecastFrame, prompt: string, settings: VisionSettings) {
-  const analysis = await withGenerationSlot(settings, () => settings.provider === "ollama"
-    ? requestOllamaCompletion(prompt, settings, { image: frame.png })
-    : requestGeminiAnalysis(frame, prompt, settings));
+  const analysis = await withGenerationSlot(settings, async () => {
+    if (settings.provider === "gemini") return requestGeminiAnalysis(frame, prompt, settings);
+    const image = await sharp(frame.png).resize({ width: 384, withoutEnlargement: true }).png().toBuffer();
+    const answer = await requestOllamaCompletion(prompt, settings, { image, format: RAIN_PATTERN_FORMAT });
+    const { pattern }: { pattern?: unknown } = JSON.parse(answer);
+    const caption = typeof pattern === "string" ? RAIN_PATTERN_TEXT.get(pattern) : undefined;
+    const local = frame.colomboPrecipitation == null
+      ? "The point forecast for Colombo is unavailable for this hour."
+      : `The forecast for Colombo is ${frame.colomboPrecipitation} mm of precipitation for the hour ending at the selected time.`;
+    return `${local} ${caption ?? RAIN_PATTERN_TEXT.get("unclear")}`;
+  });
   return { analysis, model: settings.model, at: frame.at, createdAt: new Date().toISOString() };
 }
 
@@ -342,21 +368,18 @@ export function analyzeForecastFrame(
   frame: ForecastFrame,
   settings: VisionSettings,
 ) {
-  const prompt = [
+  const prompt = settings.provider === "ollama" ? OLLAMA_MAP_PROMPT : [
     `Interpret the attached ICON Global precipitation forecast map valid at ${frame.at} Sri Lanka time.`,
     "Use the marked location and map legend to describe the expected rainfall near Colombo and where more intense precipitation is visible nearby.",
-    ...(settings.provider === "ollama" && frame.colomboPrecipitation != null
-      ? [`The ICON Global point forecast for Colombo is ${frame.colomboPrecipitation} mm in the preceding hour. Use this amount for Colombo and read the map for surrounding areas.`]
-      : []),
     "If rainfall near Colombo is absent or the image is ambiguous, say so. Describe this one model prediction and its uncertainty.",
     "Do not infer movement, measured rainfall, official watches, or street-level conditions from a single forecast frame.",
-    settings.provider === "ollama"
-      ? "Reply in one or two short plain-English sentences, using at most 35 words."
-      : "Write one concise paragraph in plain English, under 95 words.",
+    "Write one concise paragraph in plain English, under 95 words.",
   ].join(" ");
   const hash = createHash("sha256");
   // Gemini was the only provider before Ollama, so its cache entries use the unprefixed key.
-  if (settings.provider === "ollama") hash.update(`${settings.provider}\0`);
+  if (settings.provider === "ollama") {
+    hash.update(`${settings.provider}\0${frame.colomboPrecipitation ?? "unavailable"}\0`);
+  }
   const key = hash.update(`${settings.model}\0${prompt}\0`)
     .update(frame.png)
     .digest("hex");
