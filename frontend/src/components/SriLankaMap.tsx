@@ -58,16 +58,16 @@ export default function SriLankaMap({
 
       const marker = L.circleMarker([district.latitude, district.longitude], {
         radius: isSelected ? 10 : 6.5,
-        color: isSelected ? "#38bdf8" : "#e2e8f0",
+        color: isSelected ? "#a3e635" : "#34d399",
         weight: isSelected ? 3 : 1.5,
-        fillColor: isSelected ? "#0284c7" : "#475569",
+        fillColor: isSelected ? "#22c55e" : "#065f46",
         fillOpacity: isSelected ? 0.95 : 0.85,
       });
 
       marker.bindTooltip(
         `<div style="font-size:12px;line-height:1.35">
-          <strong>${district.name}</strong><br/>
-          <span style="color:#94a3b8">${district.province} · ${district.region}</span>
+          <strong style="color:#4ade80">${district.name}</strong><br/>
+          <span style="color:#a7f3d0">${district.province} · ${district.region}</span>
         </div>`,
         { direction: "top", offset: [0, -8] }
       );
@@ -85,21 +85,23 @@ export default function SriLankaMap({
   }, [districts, selectedSlug, onSelectDistrict]);
 
   return (
-    <div className="flex h-full flex-col rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4 sm:p-5">
+    <div className="flex h-full flex-col rounded-xl border border-emerald-500/25 bg-zinc-950/90 p-4 shadow-[0_0_24px_rgba(16,185,129,0.05)] sm:p-5">
       <div className="mb-3 flex items-center justify-between">
         <div>
-          <h2 className="text-base font-semibold text-white">Sri Lanka District Map</h2>
-          <p className="text-xs text-slate-400">
-            Click any district marker to load its 24-hour forecast
+          <h2 className="font-mono text-sm font-semibold uppercase tracking-wide text-emerald-300">
+            &gt; RADAR_GRID // SRI_LANKA
+          </h2>
+          <p className="mt-0.5 text-xs text-zinc-400">
+            Select any district node to load 24h telemetry
           </p>
         </div>
-        <span className="rounded-full border border-slate-700 bg-slate-950/70 px-2.5 py-0.5 text-xs text-slate-300">
-          {districts.length} districts
+        <span className="rounded border border-emerald-500/35 bg-black px-2.5 py-0.5 font-mono text-xs text-emerald-300">
+          {districts.length} NODES
         </span>
       </div>
       <div
         ref={containerRef}
-        className="h-[420px] w-full flex-1 overflow-hidden rounded-xl border border-slate-800 lg:min-h-[470px]"
+        className="h-[420px] w-full flex-1 overflow-hidden rounded-lg border border-emerald-500/25 lg:min-h-[470px]"
         aria-label="Interactive Sri Lanka District Weather Map"
       />
     </div>

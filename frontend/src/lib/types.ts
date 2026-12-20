@@ -23,6 +23,8 @@ export interface ModelMetadata {
   rmse?: number | null;
   baseline_mae?: number | null;
   baseline_rmse?: number | null;
+  mae_improvement_pct?: number | null;
+  rmse_improvement_pct?: number | null;
   improvement_pct?: number | null;
   sample_count?: number | null;
 }

@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Sri Lanka 24-Hour Weather AI",
+  title: "LK-WEATHER // 24H Terminal AI",
   description:
-    "24-hour district weather forecast dashboard for Sri Lanka powered by Open-Meteo, XGBoost ML, Redis, and Neon Serverless Postgres.",
+    "24-hour district weather telemetry for Sri Lanka powered by Open-Meteo, XGBoost ML, Redis, and Neon Serverless Postgres.",
 };
 
 export default function RootLayout({
@@ -14,7 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="dark">
-      <body className="min-h-screen bg-slate-950 text-slate-100 antialiased selection:bg-sky-500/30 selection:text-sky-200">
+      <body className="min-h-screen bg-black text-emerald-50 antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
         {children}
       </body>
     </html>

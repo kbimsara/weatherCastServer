@@ -12,7 +12,6 @@ import {
   RefreshCw,
 } from "lucide-react";
 import {
-  API_BASE_URL,
   fetchAlerts,
   fetchCurrentUser,
   fetchDistricts,
@@ -250,24 +249,30 @@ export function WeatherDashboard() {
   return (
     <div className="mx-auto flex min-h-screen max-w-7xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
       {/* Header */}
-      <header className="flex flex-col gap-4 rounded-2xl border border-slate-800/90 bg-slate-900/80 p-4 shadow-lg sm:p-5 lg:flex-row lg:items-center lg:justify-between">
+      <header className="flex flex-col gap-4 rounded-xl border border-emerald-500/35 bg-zinc-950/95 p-4 shadow-[0_0_28px_rgba(16,185,129,0.08)] sm:p-5 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-center gap-3.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-500/15 ring-1 ring-sky-400/30">
-            <CloudSun className="h-6 w-6 text-sky-400" />
+          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-emerald-500/15 ring-1 ring-emerald-400/40">
+            <CloudSun className="h-6 w-6 text-emerald-400" />
           </div>
           <div>
-            <h1 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+            <div className="flex items-center gap-2">
+              <span className="rounded border border-emerald-500/40 bg-black px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-widest text-emerald-400">
+                SYS://LK-WEATHER-AI
+              </span>
+              <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
+            </div>
+            <h1 className="mt-1 font-mono text-lg font-bold tracking-tight text-white sm:text-xl">
               Sri Lanka 24-Hour Weather AI
             </h1>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-zinc-400">
               <span className="inline-flex items-center gap-1">
-                <Clock className="h-3.5 w-3.5 text-sky-400" />
+                <Clock className="h-3.5 w-3.5 text-emerald-400" />
                 {colomboTime ? `${colomboTime} (Asia/Colombo)` : "Asia/Colombo (UTC+05:30)"}
               </span>
               {selectedDistrict && (
-                <span className="inline-flex items-center gap-1 text-slate-300">
-                  <MapPin className="h-3.5 w-3.5 text-amber-400" />
-                  {selectedDistrict.name}, {selectedDistrict.province} Province
+                <span className="inline-flex items-center gap-1 text-emerald-300">
+                  <MapPin className="h-3.5 w-3.5 text-lime-400" />
+                  {selectedDistrict.name}, {selectedDistrict.province}
                 </span>
               )}
             </div>
@@ -282,7 +287,7 @@ export function WeatherDashboard() {
             id="district-select"
             value={selectedSlug}
             onChange={(e) => setSelectedSlug(e.target.value)}
-            className="rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm font-medium text-slate-100 outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-500/25"
+            className="rounded-lg border border-emerald-500/35 bg-black px-3.5 py-2 font-mono text-xs font-medium text-emerald-100 outline-none transition focus:border-emerald-400 focus:ring-2 focus:ring-emerald-500/20"
           >
             {districts.map((d) => (
               <option key={d.slug} value={d.slug}>
@@ -295,39 +300,39 @@ export function WeatherDashboard() {
             type="button"
             onClick={handleUseGps}
             disabled={gpsLoading}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2 text-sm font-medium text-emerald-200 transition hover:border-emerald-400 hover:text-white disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2 font-mono text-xs font-medium text-emerald-300 transition hover:border-emerald-400 hover:text-white disabled:opacity-50"
           >
             <LocateFixed className={`h-4 w-4 ${gpsLoading ? "animate-pulse text-emerald-400" : ""}`} />
-            {gpsLoading ? "Locating..." : "Use GPS"}
+            {gpsLoading ? "LOCATING..." : "USE_GPS"}
           </button>
 
           <button
             type="button"
             onClick={() => loadForecast(selectedSlug)}
             disabled={loadingForecast}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:border-sky-500/60 hover:text-white disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-black px-3.5 py-2 font-mono text-xs font-medium text-emerald-200 transition hover:border-emerald-400 hover:text-white disabled:opacity-50"
           >
-            <RefreshCw className={`h-4 w-4 ${loadingForecast ? "animate-spin text-sky-400" : ""}`} />
-            Refresh
+            <RefreshCw className={`h-4 w-4 ${loadingForecast ? "animate-spin text-emerald-400" : ""}`} />
+            SYNC
           </button>
 
           {authToken ? (
             <button
               type="button"
               onClick={handleSignOut}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:border-rose-500/60 hover:text-white"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-black px-3.5 py-2 font-mono text-xs font-medium text-rose-300 transition hover:border-rose-400 hover:text-white"
             >
               <LogOut className="h-4 w-4 text-rose-400" />
-              Sign Out
+              SIGN_OUT
             </button>
           ) : (
             <button
               type="button"
               onClick={() => setLoginOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-sm font-medium text-sky-200 transition hover:border-sky-400 hover:bg-sky-500/25 hover:text-white"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 font-mono text-xs font-bold text-black transition hover:bg-emerald-400"
             >
-              <LogIn className="h-4 w-4 text-sky-400" />
-              Sign In
+              <LogIn className="h-4 w-4" />
+              SIGN_IN
             </button>
           )}
         </div>
@@ -340,10 +345,10 @@ export function WeatherDashboard() {
             type="button"
             onClick={handleUseGps}
             disabled={gpsLoading}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl border border-emerald-500/50 bg-emerald-500/15 px-4 py-3 text-sm font-semibold text-emerald-200 shadow-sm transition active:scale-[0.99] disabled:opacity-50"
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-950/35 px-4 py-3 font-mono text-xs font-semibold text-emerald-200 shadow-[0_0_16px_rgba(16,185,129,0.1)] transition active:scale-[0.99] disabled:opacity-50"
           >
             <LocateFixed className={`h-4 w-4 text-emerald-400 ${gpsLoading ? "animate-pulse" : ""}`} />
-            {gpsLoading ? "Detecting Nearest District..." : "Detect My Location (Use GPS)"}
+            {gpsLoading ? "DETECTING_NEAREST_NODE..." : "DETECT_LOCATION // USE_GPS"}
           </button>
         </div>
       )}
@@ -401,15 +406,22 @@ export function WeatherDashboard() {
       {/* Active Alerts Banner */}
       <AlertsBanner alertsData={alertsData} loading={loadingAlerts} />
 
-      {/* Error State */}
+      {/* Error State (no internal URLs, IPs, or env names exposed) */}
       {error && (
-        <div className="rounded-2xl border border-rose-500/40 bg-rose-950/30 px-4 py-3 text-sm text-rose-200">
-          <p className="font-medium">Unable to fetch forecast from backend ({API_BASE_URL})</p>
-          <p className="mt-1 text-xs text-rose-300/90">
-            {error}. Ensure the FastAPI backend is running and{" "}
-            <code className="rounded bg-rose-950/80 px-1 py-0.5">NEXT_PUBLIC_API_BASE_URL</code>{" "}
-            points to it.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/25 px-4 py-3 font-mono text-xs text-rose-200">
+          <div>
+            <p className="font-semibold">[WARN] TELEMETRY_UNAVAILABLE</p>
+            <p className="mt-1 text-rose-300/80">
+              Unable to load live forecast data right now. Please retry in a moment.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => loadForecast(selectedSlug)}
+            className="rounded-lg border border-rose-400/40 bg-black px-3 py-1.5 font-mono text-xs font-medium text-rose-200 transition hover:border-rose-300 hover:text-white"
+          >
+            RETRY
+          </button>
         </div>
       )}
 
@@ -442,36 +454,36 @@ export function WeatherDashboard() {
       />
 
       {/* Footer Attribution */}
-      <footer className="mt-auto border-t border-slate-800/80 pt-4 pb-2 text-center text-xs text-slate-400">
+      <footer className="mt-auto border-t border-emerald-500/20 pt-4 pb-2 text-center font-mono text-[11px] text-zinc-400">
         <p>
-          Weather forecast data by{" "}
+          Weather data by{" "}
           <a
             href="https://open-meteo.com/"
             target="_blank"
             rel="noopener noreferrer"
-            className="font-medium text-sky-400 hover:underline"
+            className="font-medium text-emerald-400 hover:underline"
           >
             Open-Meteo.com
           </a>{" "}
-          (licensed under{" "}
+          (
           <a
             href="https://creativecommons.org/licenses/by/4.0/"
             target="_blank"
             rel="noopener noreferrer"
-            className="text-slate-300 hover:underline"
+            className="text-emerald-300/80 hover:underline"
           >
             CC BY 4.0
           </a>
-          ) &middot; Official weather advisories from the{" "}
+          ) &middot; Advisories:{" "}
           <a
             href="https://www.meteo.gov.lk/"
             target="_blank"
             rel="noopener noreferrer"
-            className="font-medium text-sky-400 hover:underline"
+            className="font-medium text-emerald-400 hover:underline"
           >
-            Sri Lanka Department of Meteorology
+            Sri Lanka Dept. of Meteorology
           </a>{" "}
-          &middot; Map tiles &copy; OpenStreetMap contributors.
+          &middot; Map &copy; OpenStreetMap contributors.
         </p>
       </footer>
 
