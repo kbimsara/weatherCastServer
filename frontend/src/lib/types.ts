@@ -21,6 +21,9 @@ export interface ModelMetadata {
   trained_at?: string | null;
   mae?: number | null;
   rmse?: number | null;
+  baseline_mae?: number | null;
+  baseline_rmse?: number | null;
+  improvement_pct?: number | null;
   sample_count?: number | null;
 }
 
@@ -90,6 +93,30 @@ export interface AlertsResponse {
   count: number;
   alerts: WeatherAlert[];
   error: string | null;
+}
+
+export interface NearestDistrictResponse {
+  district: District;
+  distance_km: number;
+}
+
+export interface AuthLoginResponse {
+  access_token: string;
+  token_type: string;
+  username: string;
+}
+
+export interface AuthMeResponse {
+  username: string;
+}
+
+export interface DiscordNotifyResponse {
+  ok?: boolean;
+  status?: string;
+  type?: string;
+  message?: string;
+  district?: string;
+  alerts_included?: number;
 }
 
 export const FALLBACK_DISTRICTS: District[] = [

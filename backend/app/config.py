@@ -66,5 +66,22 @@ class Settings:
         default_factory=lambda: float(os.getenv("HTTP_TIMEOUT_SECONDS", "15.0"))
     )
 
+    # ── Authentication & Notifications ──────────────────────────────────────
+    admin_username: str = field(
+        default_factory=lambda: os.getenv("ADMIN_USERNAME", "admin")
+    )
+    admin_password: str = field(
+        default_factory=lambda: os.getenv("ADMIN_PASSWORD", "change_me_admin_password")
+    )
+    auth_secret: str = field(
+        default_factory=lambda: os.getenv("AUTH_SECRET", "dev-insecure-auth-secret-change-in-prod")
+    )
+    auth_token_ttl_seconds: int = field(
+        default_factory=lambda: int(os.getenv("AUTH_TOKEN_TTL_SECONDS", "86400"))
+    )
+    discord_webhook_url: str | None = field(
+        default_factory=lambda: os.getenv("DISCORD_WEBHOOK_URL") or None
+    )
+
 
 settings = Settings()

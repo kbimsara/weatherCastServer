@@ -4,7 +4,7 @@ import json
 import logging
 import time
 from typing import Any
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import quote, urlparse, urlunparse
 
 from redis.asyncio import Redis
 
@@ -20,7 +20,8 @@ def _build_redis_url(redis_url: str, password: str | None) -> str:
     host = parsed.hostname or "localhost"
     port = parsed.port or 6379
     user = parsed.username or ""
-    auth = f"{user}:{password}@" if user else f":{password}@"
+    encoded_password = quote(password, safe="")
+    auth = f"{user}:{encoded_password}@" if user else f":{encoded_password}@"
     netloc = f"{auth}{host}:{port}"
     return urlunparse(parsed._replace(netloc=netloc))
 
@@ -46,6 +47,7 @@ class RedisCache:
             logger.info("Connected to Redis cache")
         except Exception as exc:
             logger.warning("Redis unavailable at startup; continuing with fallback: %s", exc)
+            await self.close()
 
     async def close(self) -> None:
         if self._client is not None:

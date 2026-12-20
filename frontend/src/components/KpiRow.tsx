@@ -53,12 +53,17 @@ export function KpiRow({ forecast, loading }: KpiRowProps) {
           <span>Current Temp</span>
           <WeatherIcon code={summary?.current_weather_code ?? 0} className="h-4 w-4" />
         </div>
-        <div className="mt-2 flex items-baseline gap-1.5">
+        <div className="mt-2 flex items-baseline gap-2">
           <span className="text-2xl font-bold tracking-tight text-white">
             {summary?.current_temp_c !== null && summary?.current_temp_c !== undefined
               ? `${summary.current_temp_c.toFixed(1)}°C`
               : "--"}
           </span>
+          {summary?.current_ml_temp_c != null && (
+            <span className="rounded-md bg-violet-500/15 px-1.5 py-0.5 text-[11px] font-medium text-violet-300">
+              ML {summary.current_ml_temp_c.toFixed(1)}°
+            </span>
+          )}
         </div>
         <p className="mt-1 truncate text-xs text-slate-400">
           {summary?.current_weather_label ?? "Awaiting data"}
@@ -78,8 +83,10 @@ export function KpiRow({ forecast, loading }: KpiRowProps) {
             {summary?.low_temp_c != null ? `${summary.low_temp_c.toFixed(1)}°` : "--"}
           </span>
         </div>
-        <p className="mt-1 text-xs text-slate-400">
-          Avg humidity {summary?.avg_humidity ?? "--"}%
+        <p className="mt-1 truncate text-xs text-slate-400">
+          {summary?.ml_high_temp_c != null && summary?.ml_low_temp_c != null
+            ? `ML ${summary.ml_high_temp_c.toFixed(1)}° / ${summary.ml_low_temp_c.toFixed(1)}°`
+            : `Avg humidity ${summary?.avg_humidity ?? "--"}%`}
         </p>
       </div>
 
@@ -113,7 +120,7 @@ export function KpiRow({ forecast, loading }: KpiRowProps) {
       {/* Model Status */}
       <div className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4 shadow-sm">
         <div className="flex items-center justify-between text-xs text-slate-400">
-          <span>ML Model</span>
+          <span>ML vs Open-Meteo</span>
           <Cpu className={`h-4 w-4 ${model?.loaded ? "text-violet-400" : "text-slate-500"}`} />
         </div>
         <div className="mt-2 flex items-center gap-2">
@@ -128,8 +135,8 @@ export function KpiRow({ forecast, loading }: KpiRowProps) {
         </div>
         <p className="mt-1 truncate text-xs text-slate-400">
           {model?.loaded && model.mae != null
-            ? `Val MAE ${model.mae}°C · Δ ${summary?.mean_abs_delta_c ?? 0}°C`
-            : "Run train.py for ML"}
+            ? `MAE ${model.mae}°C${model.rmse != null ? ` · RMSE ${model.rmse}°C` : ""} · Δ ${summary?.mean_abs_delta_c ?? 0}°C`
+            : `Δ ${summary?.mean_abs_delta_c ?? 0}°C · Run train.py for ML`}
         </p>
       </div>
 

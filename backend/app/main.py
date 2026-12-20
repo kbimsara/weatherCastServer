@@ -6,15 +6,20 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+import httpx
+from pydantic import BaseModel
 
+from app.auth import authenticate_user, create_access_token, get_current_user
 from app.cache import redis_cache
 from app.config import settings
 from app.database import neon_db
+from app.discord_notify import send_forecast_notification, send_test_notification
 from app.districts import DEFAULT_DISTRICT_SLUG, list_districts
 from app.ml_model import weather_ml_model
 from app.services import (
+    find_nearest_district,
     get_forecast_for_district,
     get_last_sync_at,
     get_weather_alerts,
@@ -66,9 +71,23 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
     allow_credentials=True,
-    allow_methods=["GET", "OPTIONS"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class DiscordTestRequest(BaseModel):
+    webhook_url: str | None = None
+
+
+class DiscordForecastRequest(BaseModel):
+    district: str = DEFAULT_DISTRICT_SLUG
+    webhook_url: str | None = None
 
 
 @app.get("/health")
@@ -126,3 +145,74 @@ async def api_forecast(
 async def api_alerts() -> dict[str, Any]:
     payload, _source = await get_weather_alerts()
     return payload
+
+
+@app.get("/api/districts/nearest")
+async def api_nearest_district(
+    lat: float = Query(..., ge=-90.0, le=90.0, description="Latitude in decimal degrees"),
+    lon: float = Query(..., ge=-180.0, le=180.0, description="Longitude in decimal degrees"),
+) -> dict[str, Any]:
+    return find_nearest_district(lat, lon)
+
+
+@app.post("/api/auth/login")
+async def api_auth_login(body: LoginRequest) -> dict[str, Any]:
+    if not authenticate_user(body.username, body.password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password",
+        )
+    token = create_access_token(body.username)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "username": body.username,
+    }
+
+
+@app.get("/api/auth/me")
+async def api_auth_me(username: str = Depends(get_current_user)) -> dict[str, Any]:
+    return {"username": username, "authenticated": True}
+
+
+@app.post("/api/notifications/discord/test")
+async def api_discord_test(
+    body: DiscordTestRequest | None = Body(default=None),
+    username: str = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        return await send_test_notification(
+            username=username,
+            webhook_url=body.webhook_url if body else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        logger.warning("Discord test webhook failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Discord webhook delivery failed: {exc}",
+        ) from exc
+
+
+@app.post("/api/notifications/discord/forecast")
+async def api_discord_forecast(
+    body: DiscordForecastRequest,
+    username: str = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        return await send_forecast_notification(
+            district_slug=body.district,
+            username=username,
+            webhook_url=body.webhook_url,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        logger.warning("Discord forecast webhook failed for %s: %s", body.district, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Discord webhook delivery failed: {exc}",
+        ) from exc

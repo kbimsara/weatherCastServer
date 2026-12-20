@@ -43,11 +43,15 @@ flowchart LR
 ├── frontend/
 │   ├── src/
 │   │   ├── app/             # Next.js App Router layout, styles, home page
-│   │   ├── components/      # AlertsBanner, KpiRow, ForecastCharts, SriLankaMap, HourlyStrip
+│   │   ├── components/      # WeatherDashboard, AlertsBanner, KpiRow, ForecastCharts, SriLankaMap, HourlyStrip, WeatherIcon
 │   │   └── lib/             # API client & TypeScript types
-│   ├── package.json
-│   └── .env.example
+│   ├── .dockerignore
+│   ├── .env.example
+│   ├── Dockerfile
+│   └── package.json
 ├── .gitignore
+├── AGENTS.md
+├── compose.yml              # Full-stack Docker Compose (Redis + FastAPI + Next.js)
 ├── LICENSE
 └── README.md
 ```
@@ -77,7 +81,15 @@ Copy-Item frontend\.env.example frontend\.env.local
 
 Edit `backend\.env` to set a `REDIS_PASSWORD` and (optionally for local dev) your Neon `DATABASE_URL` and `DATABASE_URL_UNPOOLED`. The backend still runs cleanly locally without Neon if `DATABASE_URL` is left blank.
 
-### 2. Start Backend + Redis with Docker Compose
+### 2. Start Full Stack Locally with Root Docker Compose
+
+Run Redis, FastAPI, and the Next.js frontend together from the repository root:
+
+```powershell
+docker compose up -d --build
+```
+
+Or run only the backend + Redis via Docker Compose:
 
 ```powershell
 docker compose -f backend/compose.yml up -d --build
@@ -94,7 +106,11 @@ Invoke-RestMethod http://localhost:8000/health | ConvertTo-Json -Depth 5
 Train directly inside the running API container (or in a local Python 3.11+ venv inside `backend/`):
 
 ```powershell
-# Inside Docker container (recommended on Windows):
+# Inside Docker container (when started with root compose.yml):
+docker compose exec api python -m app.train
+docker compose restart api
+
+# Or when started with backend/compose.yml:
 docker compose -f backend/compose.yml exec api python -m app.train
 docker compose -f backend/compose.yml restart api
 

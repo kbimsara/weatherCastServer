@@ -2,18 +2,42 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CloudSun, Clock, MapPin, RefreshCw } from "lucide-react";
-import { API_BASE_URL, fetchAlerts, fetchDistricts, fetchForecast } from "@/lib/api";
+import {
+  CloudSun,
+  Clock,
+  LocateFixed,
+  LogIn,
+  LogOut,
+  MapPin,
+  RefreshCw,
+} from "lucide-react";
+import {
+  API_BASE_URL,
+  fetchAlerts,
+  fetchCurrentUser,
+  fetchDistricts,
+  fetchForecast,
+  fetchNearestDistrict,
+  findNearestDistrictLocal,
+} from "@/lib/api";
 import {
   FALLBACK_DISTRICTS,
   type AlertsResponse,
+  type AuthLoginResponse,
   type District,
   type ForecastResponse,
 } from "@/lib/types";
 import { AlertsBanner } from "./AlertsBanner";
+import { DiscordPanel } from "./DiscordPanel";
 import { ForecastCharts } from "./ForecastCharts";
 import { HourlyStrip } from "./HourlyStrip";
 import { KpiRow } from "./KpiRow";
+import { LoginModal } from "./LoginModal";
+
+// ── Constants ──
+
+const AUTH_TOKEN_KEY = "weathercast_auth_token";
+const AUTH_USER_KEY = "weathercast_auth_user";
 
 const SriLankaMap = dynamic(() => import("./SriLankaMap"), {
   ssr: false,
@@ -23,6 +47,14 @@ const SriLankaMap = dynamic(() => import("./SriLankaMap"), {
     </div>
   ),
 });
+
+interface GpsDetectionInfo {
+  lat: number;
+  lon: number;
+  distanceKm: number;
+  districtName: string;
+  usedFallback: boolean;
+}
 
 function formatColomboClock(date: Date): string {
   return new Intl.DateTimeFormat("en-LK", {
@@ -47,6 +79,17 @@ export function WeatherDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [colomboTime, setColomboTime] = useState<string>("");
 
+  // Mobile & GPS state
+  const [isMobile, setIsMobile] = useState<boolean>(false);
+  const [gpsLoading, setGpsLoading] = useState<boolean>(false);
+  const [gpsInfo, setGpsInfo] = useState<GpsDetectionInfo | null>(null);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+
+  // Auth & Discord state
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authUsername, setAuthUsername] = useState<string | null>(null);
+  const [loginOpen, setLoginOpen] = useState<boolean>(false);
+
   // Live Asia/Colombo clock
   useEffect(() => {
     setColomboTime(formatColomboClock(new Date()));
@@ -54,6 +97,40 @@ export function WeatherDashboard() {
       setColomboTime(formatColomboClock(new Date()));
     }, 1000);
     return () => clearInterval(timer);
+  }, []);
+
+  // Track mobile viewport width (< 768px) for prominent GPS quick-action
+  useEffect(() => {
+    const checkViewport = () => setIsMobile(window.innerWidth < 768);
+    checkViewport();
+    window.addEventListener("resize", checkViewport);
+    return () => window.removeEventListener("resize", checkViewport);
+  }, []);
+
+  // Restore bearer token from localStorage & verify session
+  useEffect(() => {
+    const storedToken = window.localStorage.getItem(AUTH_TOKEN_KEY);
+    const storedUser = window.localStorage.getItem(AUTH_USER_KEY);
+    if (!storedToken) return;
+
+    setAuthToken(storedToken);
+    if (storedUser) setAuthUsername(storedUser);
+
+    const controller = new AbortController();
+    fetchCurrentUser(storedToken, controller.signal)
+      .then((me) => {
+        setAuthUsername(me.username);
+        window.localStorage.setItem(AUTH_USER_KEY, me.username);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        window.localStorage.removeItem(AUTH_TOKEN_KEY);
+        window.localStorage.removeItem(AUTH_USER_KEY);
+        setAuthToken(null);
+        setAuthUsername(null);
+      });
+
+    return () => controller.abort();
   }, []);
 
   // Load supported districts & Met Dept alerts on mount
@@ -100,6 +177,70 @@ export function WeatherDashboard() {
     loadForecast(selectedSlug, controller.signal);
     return () => controller.abort();
   }, [selectedSlug, loadForecast]);
+
+  const handleUseGps = useCallback(() => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setGpsError("Geolocation is not supported by this browser.");
+      return;
+    }
+
+    setGpsLoading(true);
+    setGpsError(null);
+
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        const lat = position.coords.latitude;
+        const lon = position.coords.longitude;
+        try {
+          const nearest = await fetchNearestDistrict(lat, lon);
+          setSelectedSlug(nearest.district.slug);
+          setGpsInfo({
+            lat,
+            lon,
+            distanceKm: nearest.distance_km,
+            districtName: nearest.district.name,
+            usedFallback: false,
+          });
+        } catch {
+          // Offline or API unreachable: fall back to client-side Haversine
+          const localNearest = findNearestDistrictLocal(lat, lon, districts);
+          setSelectedSlug(localNearest.district.slug);
+          setGpsInfo({
+            lat,
+            lon,
+            distanceKm: localNearest.distance_km,
+            districtName: localNearest.district.name,
+            usedFallback: true,
+          });
+        } finally {
+          setGpsLoading(false);
+        }
+      },
+      (geoErr) => {
+        const message =
+          geoErr.code === geoErr.PERMISSION_DENIED
+            ? "Location permission denied. Please allow GPS access or select a district manually."
+            : geoErr.message || "Unable to retrieve GPS coordinates.";
+        setGpsError(message);
+        setGpsLoading(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  }, [districts]);
+
+  const handleLoginSuccess = useCallback((auth: AuthLoginResponse) => {
+    window.localStorage.setItem(AUTH_TOKEN_KEY, auth.access_token);
+    window.localStorage.setItem(AUTH_USER_KEY, auth.username);
+    setAuthToken(auth.access_token);
+    setAuthUsername(auth.username);
+  }, []);
+
+  const handleSignOut = useCallback(() => {
+    window.localStorage.removeItem(AUTH_TOKEN_KEY);
+    window.localStorage.removeItem(AUTH_USER_KEY);
+    setAuthToken(null);
+    setAuthUsername(null);
+  }, []);
 
   const selectedDistrict = useMemo(
     () => districts.find((d) => d.slug === selectedSlug) ?? districts[0],
@@ -152,6 +293,16 @@ export function WeatherDashboard() {
 
           <button
             type="button"
+            onClick={handleUseGps}
+            disabled={gpsLoading}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2 text-sm font-medium text-emerald-200 transition hover:border-emerald-400 hover:text-white disabled:opacity-50"
+          >
+            <LocateFixed className={`h-4 w-4 ${gpsLoading ? "animate-pulse text-emerald-400" : ""}`} />
+            {gpsLoading ? "Locating..." : "Use GPS"}
+          </button>
+
+          <button
+            type="button"
             onClick={() => loadForecast(selectedSlug)}
             disabled={loadingForecast}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:border-sky-500/60 hover:text-white disabled:opacity-50"
@@ -159,8 +310,92 @@ export function WeatherDashboard() {
             <RefreshCw className={`h-4 w-4 ${loadingForecast ? "animate-spin text-sky-400" : ""}`} />
             Refresh
           </button>
+
+          {authToken ? (
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm font-medium text-slate-200 transition hover:border-rose-500/60 hover:text-white"
+            >
+              <LogOut className="h-4 w-4 text-rose-400" />
+              Sign Out
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setLoginOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3.5 py-2 text-sm font-medium text-sky-200 transition hover:border-sky-400 hover:bg-sky-500/25 hover:text-white"
+            >
+              <LogIn className="h-4 w-4 text-sky-400" />
+              Sign In
+            </button>
+          )}
         </div>
       </header>
+
+      {/* Mobile Prominent GPS Quick-Action (< 768px) */}
+      {isMobile && (
+        <div className="md:hidden">
+          <button
+            type="button"
+            onClick={handleUseGps}
+            disabled={gpsLoading}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl border border-emerald-500/50 bg-emerald-500/15 px-4 py-3 text-sm font-semibold text-emerald-200 shadow-sm transition active:scale-[0.99] disabled:opacity-50"
+          >
+            <LocateFixed className={`h-4 w-4 text-emerald-400 ${gpsLoading ? "animate-pulse" : ""}`} />
+            {gpsLoading ? "Detecting Nearest District..." : "Detect My Location (Use GPS)"}
+          </button>
+        </div>
+      )}
+
+      {/* GPS Detection Status */}
+      {gpsInfo && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-950/20 px-4 py-2.5 text-xs text-emerald-200">
+          <div className="flex items-center gap-2">
+            <LocateFixed className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span>
+              GPS detected{" "}
+              <span className="font-mono text-emerald-100">
+                {gpsInfo.lat.toFixed(4)}, {gpsInfo.lon.toFixed(4)}
+              </span>{" "}
+              &rarr; Nearest district:{" "}
+              <strong className="text-white">{gpsInfo.districtName}</strong> (
+              {gpsInfo.distanceKm.toFixed(1)} km away
+              {gpsInfo.usedFallback ? " · offline Haversine" : ""})
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setGpsInfo(null)}
+            className="text-emerald-300/80 hover:text-white"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {gpsError && (
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-500/40 bg-amber-950/25 px-4 py-2.5 text-xs text-amber-200">
+          <span>{gpsError}</span>
+          <button
+            type="button"
+            onClick={() => setGpsError(null)}
+            className="text-amber-300/80 hover:text-white"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Discord Notifications Drawer/Panel (Signed In) */}
+      {authToken && authUsername && (
+        <DiscordPanel
+          token={authToken}
+          username={authUsername}
+          selectedDistrict={selectedDistrict}
+          onAuthExpired={handleSignOut}
+        />
+      )}
 
       {/* Active Alerts Banner */}
       <AlertsBanner alertsData={alertsData} loading={loadingAlerts} />
@@ -186,6 +421,7 @@ export function WeatherDashboard() {
           <ForecastCharts
             hourly={forecast?.hourly ?? []}
             model={forecast?.model}
+            summary={forecast?.summary}
             districtName={selectedDistrict?.name ?? "Sri Lanka"}
           />
         </div>
@@ -237,6 +473,12 @@ export function WeatherDashboard() {
           &middot; Map tiles &copy; OpenStreetMap contributors.
         </p>
       </footer>
+
+      <LoginModal
+        open={loginOpen}
+        onClose={() => setLoginOpen(false)}
+        onSuccess={handleLoginSuccess}
+      />
     </div>
   );
 }

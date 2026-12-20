@@ -13,15 +13,21 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { HourlyPoint, ModelMetadata } from "@/lib/types";
+import type { ForecastSummary, HourlyPoint, ModelMetadata } from "@/lib/types";
 
 interface ForecastChartsProps {
   hourly: HourlyPoint[];
   model?: ModelMetadata;
+  summary?: ForecastSummary;
   districtName: string;
 }
 
-export function ForecastCharts({ hourly, model, districtName }: ForecastChartsProps) {
+export function ForecastCharts({
+  hourly,
+  model,
+  summary,
+  districtName,
+}: ForecastChartsProps) {
   const [showBaseline, setShowBaseline] = useState(true);
   const [showMl, setShowMl] = useState(true);
 
@@ -63,6 +69,43 @@ export function ForecastCharts({ hourly, model, districtName }: ForecastChartsPr
               <span className="h-2 w-2 rounded-full bg-violet-400" />
               {model?.loaded ? "XGBoost ML" : "ML (Fallback)"}
             </button>
+          </div>
+        </div>
+
+        {/* ML vs Open-Meteo Accuracy & 24h Calibration Comparison */}
+        <div className="mb-4 grid grid-cols-2 gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3 text-xs sm:grid-cols-4">
+          <div>
+            <span className="block text-[11px] text-slate-400">Open-Meteo 24h</span>
+            <span className="font-semibold text-sky-300">
+              {summary?.high_temp_c != null && summary?.low_temp_c != null
+                ? `${summary.high_temp_c.toFixed(1)}° / ${summary.low_temp_c.toFixed(1)}°C`
+                : "--"}
+            </span>
+          </div>
+          <div>
+            <span className="block text-[11px] text-slate-400">ML Calibrated 24h</span>
+            <span className="font-semibold text-violet-300">
+              {summary?.ml_high_temp_c != null && summary?.ml_low_temp_c != null
+                ? `${summary.ml_high_temp_c.toFixed(1)}° / ${summary.ml_low_temp_c.toFixed(1)}°C`
+                : "--"}
+            </span>
+          </div>
+          <div>
+            <span className="block text-[11px] text-slate-400">Mean |Δ| (24h)</span>
+            <span className="font-semibold text-white">
+              {summary?.mean_abs_delta_c != null
+                ? `${summary.mean_abs_delta_c.toFixed(2)} °C`
+                : "--"}
+            </span>
+          </div>
+          <div>
+            <span className="block text-[11px] text-slate-400">Validation Error</span>
+            <span className="font-semibold text-emerald-300">
+              {model?.loaded && model.mae != null
+                ? `MAE ${model.mae}° / RMSE ${model.rmse ?? "--"}°`
+                : "Baseline fallback"}
+              {model?.improvement_pct != null ? ` (${model.improvement_pct > 0 ? "+" : ""}${model.improvement_pct}%)` : ""}
+            </span>
           </div>
         </div>
 

@@ -48,6 +48,8 @@ services:
       ALERTS_CACHE_TTL_SECONDS: ${ALERTS_CACHE_TTL_SECONDS:-900}
       NEON_CACHE_TTL_SECONDS: ${NEON_CACHE_TTL_SECONDS:-3600}
       SYNC_INTERVAL_SECONDS: ${SYNC_INTERVAL_SECONDS:-3600}
+      MODEL_PATH: ${MODEL_PATH:-/app/models/weather_model.joblib}
+      AUTO_TRAIN_ON_STARTUP: ${AUTO_TRAIN_ON_STARTUP:-true}
     ports:
       - "8000:8000"
     volumes:
@@ -62,7 +64,7 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 15s
+      start_period: 45s
 
 volumes:
   redis_data:

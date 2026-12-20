@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,8 @@ import pandas as pd
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+# ── Feature Definitions ──
 
 FEATURE_COLUMNS: list[str] = [
     "latitude",
@@ -76,71 +79,165 @@ def build_feature_frame(
     return frame
 
 
+# ── Model Wrapper & Hot-Reloading ──
+
 class WeatherMLModel:
-    """Loads the trained XGBoost artifact or provides a transparent baseline fallback."""
+    """Loads the trained XGBoost artifact with hot-reloading and baseline fallback."""
 
     def __init__(self, model_path: Path | None = None) -> None:
         self.model_path = model_path or settings.model_path
         self._model: Any | None = None
-        self._metadata: dict[str, Any] = {}
+        self._metadata: dict[str, Any] = self._fallback_metadata(
+            "Open-Meteo Baseline (No ML Artifact)"
+        )
+        self._loaded_mtime_ns: int | None = None
+        self._lock = threading.Lock()
         self.loaded: bool = False
 
-    def load(self) -> bool:
+    @staticmethod
+    def _fallback_metadata(model_name: str, error: str | None = None) -> dict[str, Any]:
+        meta: dict[str, Any] = {
+            "model_name": model_name,
+            "mode": "baseline_fallback",
+            "trained_at": None,
+            "mae": None,
+            "rmse": None,
+            "baseline_mae": None,
+            "baseline_rmse": None,
+            "mae_improvement_pct": None,
+            "rmse_improvement_pct": None,
+            "improvement_pct": None,
+            "sample_count": None,
+            "dataset_source": None,
+            "days_back": None,
+            "districts_used": None,
+            "date_range": None,
+            "comparison": None,
+        }
+        if error is not None:
+            meta["error"] = error
+        return meta
+
+    def _load_locked(self) -> bool:
         if not self.model_path.exists():
             logger.info(
                 "ML model artifact not found at %s; running in baseline fallback mode",
                 self.model_path,
             )
             self._model = None
-            self._metadata = {
-                "model_name": "Open-Meteo Baseline (No ML Artifact)",
-                "mode": "baseline_fallback",
-                "trained_at": None,
-                "mae": None,
-                "rmse": None,
-            }
+            self._metadata = self._fallback_metadata("Open-Meteo Baseline (No ML Artifact)")
+            self._loaded_mtime_ns = None
             self.loaded = False
             return False
 
         try:
+            stat = self.model_path.stat()
             bundle = joblib.load(self.model_path)
             if isinstance(bundle, dict) and "model" in bundle:
                 self._model = bundle["model"]
+                mae = bundle.get("mae")
+                rmse = bundle.get("rmse")
+                baseline_mae = bundle.get("baseline_mae")
+                baseline_rmse = bundle.get("baseline_rmse")
+                mae_imp = bundle.get("mae_improvement_pct")
+                rmse_imp = bundle.get("rmse_improvement_pct")
+                comparison = None
+                if baseline_mae is not None and mae is not None:
+                    comparison = {
+                        "baseline_name": "Open-Meteo 24h Persistence",
+                        "baseline_mae": baseline_mae,
+                        "baseline_rmse": baseline_rmse,
+                        "ml_mae": mae,
+                        "ml_rmse": rmse,
+                        "mae_improvement_pct": mae_imp,
+                        "rmse_improvement_pct": rmse_imp,
+                    }
+
                 self._metadata = {
                     "model_name": bundle.get("model_name", "XGBoost 24h Temp Regressor"),
                     "mode": "xgboost",
                     "trained_at": bundle.get("trained_at"),
-                    "mae": bundle.get("mae"),
-                    "rmse": bundle.get("rmse"),
+                    "mae": mae,
+                    "rmse": rmse,
+                    "baseline_mae": baseline_mae,
+                    "baseline_rmse": baseline_rmse,
+                    "mae_improvement_pct": mae_imp,
+                    "rmse_improvement_pct": rmse_imp,
+                    "improvement_pct": bundle.get("improvement_pct", mae_imp),
                     "sample_count": bundle.get("sample_count"),
+                    "dataset_source": bundle.get("dataset_source"),
+                    "days_back": bundle.get("days_back"),
+                    "districts_used": bundle.get("districts_used"),
+                    "date_range": bundle.get("date_range"),
+                    "comparison": comparison,
                 }
             else:
                 self._model = bundle
                 self._metadata = {
                     "model_name": "XGBoost 24h Temp Regressor",
                     "mode": "xgboost",
-                    "trained_at": datetime.fromtimestamp(
-                        self.model_path.stat().st_mtime
-                    ).isoformat(),
+                    "trained_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
                     "mae": None,
                     "rmse": None,
+                    "baseline_mae": None,
+                    "baseline_rmse": None,
+                    "mae_improvement_pct": None,
+                    "rmse_improvement_pct": None,
+                    "improvement_pct": None,
+                    "sample_count": None,
+                    "dataset_source": None,
+                    "days_back": None,
+                    "districts_used": None,
+                    "date_range": None,
+                    "comparison": None,
                 }
+
+            self._loaded_mtime_ns = stat.st_mtime_ns
             self.loaded = True
             logger.info("Loaded ML model artifact from %s", self.model_path)
             return True
         except Exception as exc:
             logger.error("Failed to load ML model artifact %s: %s", self.model_path, exc)
             self._model = None
-            self._metadata = {
-                "model_name": "Open-Meteo Baseline (Load Error Fallback)",
-                "mode": "baseline_fallback",
-                "error": str(exc),
-            }
+            self._metadata = self._fallback_metadata(
+                "Open-Meteo Baseline (Load Error Fallback)",
+                error=str(exc),
+            )
+            self._loaded_mtime_ns = None
             self.loaded = False
             return False
 
+    def load(self) -> bool:
+        with self._lock:
+            return self._load_locked()
+
+    def _maybe_reload(self) -> None:
+        exists = self.model_path.exists()
+        if not exists:
+            if self.loaded:
+                with self._lock:
+                    if not self.model_path.exists() and self.loaded:
+                        self._load_locked()
+            return
+
+        try:
+            current_mtime_ns = self.model_path.stat().st_mtime_ns
+        except OSError:
+            return
+
+        if not self.loaded or current_mtime_ns != self._loaded_mtime_ns:
+            with self._lock:
+                try:
+                    latest_mtime_ns = self.model_path.stat().st_mtime_ns
+                except OSError:
+                    return
+                if not self.loaded or latest_mtime_ns != self._loaded_mtime_ns:
+                    logger.info("Detected updated ML artifact at %s; hot-reloading", self.model_path)
+                    self._load_locked()
+
     @property
     def metadata(self) -> dict[str, Any]:
+        self._maybe_reload()
         return {
             "loaded": self.loaded,
             "artifact_path": str(self.model_path),
@@ -158,6 +255,7 @@ class WeatherMLModel:
         Return 24-hour ML temperature predictions aligned with `target_indices`.
         Falls back to Open-Meteo baseline temperatures if no model is loaded.
         """
+        self._maybe_reload()
         baseline_temps = [
             round(float(full_hourly_df.iloc[idx]["temperature_2m"]), 2)
             for idx in target_indices

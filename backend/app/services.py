@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -46,6 +47,33 @@ _last_sync_at: str | None = None
 
 def get_last_sync_at() -> str | None:
     return _last_sync_at
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    earth_radius_km = 6371.0
+    d_lat = math.radians(lat2 - lat1)
+    d_lon = math.radians(lon2 - lon1)
+    a = (
+        math.sin(d_lat / 2) ** 2
+        + math.cos(math.radians(lat1))
+        * math.cos(math.radians(lat2))
+        * math.sin(d_lon / 2) ** 2
+    )
+    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+    return earth_radius_km * c
+
+
+def find_nearest_district(lat: float, lon: float) -> dict[str, Any]:
+    """Snap a GPS coordinate pair to the closest configured Sri Lankan district."""
+    nearest = min(
+        DISTRICTS,
+        key=lambda d: _haversine_km(lat, lon, d.latitude, d.longitude),
+    )
+    distance_km = round(_haversine_km(lat, lon, nearest.latitude, nearest.longitude), 2)
+    return {
+        "district": nearest.to_dict(),
+        "distance_km": distance_km,
+    }
 
 
 def _strip_html(raw: str) -> str:
