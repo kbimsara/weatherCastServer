@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.cache import redis_cache
+from app.config import settings
+from app.database import neon_db
+from app.districts import DEFAULT_DISTRICT_SLUG, list_districts
+from app.ml_model import weather_ml_model
+from app.services import (
+    get_forecast_for_district,
+    get_last_sync_at,
+    get_weather_alerts,
+    run_hourly_sync_and_cleanup,
+)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+async def _background_sync_loop() -> None:
+    # Brief delay on startup so the server accepts traffic immediately
+    await asyncio.sleep(2)
+    while True:
+        await run_hourly_sync_and_cleanup()
+        await asyncio.sleep(max(300, settings.sync_interval_seconds))
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    logger.info("Starting %s v%s", settings.app_name, settings.app_version)
+    await redis_cache.connect(settings.redis_url, settings.redis_password)
+    await neon_db.connect_and_init()
+    weather_ml_model.load()
+
+    sync_task = asyncio.create_task(_background_sync_loop())
+    try:
+        yield
+    finally:
+        sync_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sync_task
+        await redis_cache.close()
+        await neon_db.close()
+        logger.info("Shutdown complete")
+
+
+app = FastAPI(
+    title=settings.app_name,
+    version=settings.app_version,
+    description="24-hour district weather forecast API for Sri Lanka powered by Open-Meteo, XGBoost, Redis, and Neon Postgres.",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.allowed_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+async def health_check() -> dict[str, Any]:
+    redis_status = await redis_cache.ping()
+    neon_status = await neon_db.ping()
+    latest_run = await neon_db.get_latest_model_run()
+
+    return {
+        "status": "ok",
+        "service": settings.app_name,
+        "version": settings.app_version,
+        "timezone": settings.timezone,
+        "redis": redis_status,
+        "neon": neon_status,
+        "model": {
+            **weather_ml_model.metadata,
+            "latest_db_run": latest_run,
+        },
+        "last_sync_at": get_last_sync_at(),
+    }
+
+
+@app.get("/api/districts")
+async def api_districts() -> dict[str, Any]:
+    districts = list_districts()
+    return {
+        "default_district": DEFAULT_DISTRICT_SLUG,
+        "count": len(districts),
+        "districts": districts,
+    }
+
+
+@app.get("/api/forecast")
+async def api_forecast(
+    district: str = Query(
+        default=DEFAULT_DISTRICT_SLUG,
+        description="District slug, e.g. kalutara, colombo, kandy",
+    ),
+) -> dict[str, Any]:
+    try:
+        payload, _source = await get_forecast_for_district(district)
+        return payload
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed to build forecast for %s", district)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Upstream weather provider error: {exc}",
+        ) from exc
+
+
+@app.get("/api/alerts")
+async def api_alerts() -> dict[str, Any]:
+    payload, _source = await get_weather_alerts()
+    return payload

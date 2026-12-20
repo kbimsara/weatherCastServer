@@ -1,9 +1,47 @@
+# Dependencies
+node_modules/
 /node_modules/
+frontend/node_modules/
+
+# Next.js
+.next/
 /.next/
+frontend/.next/
+frontend/out/
 /coverage/
 *.tsbuildinfo
 next-env.d.ts
-.env*
+
+# Environment variables
+.env
+.env.*
+.env.local
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
 !.env.example
-*.log
+!backend/.env.example
+!frontend/.env.example
 atlas-credentials.env
+
+# Logs
+*.log
+npm-debug.log*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ML model artifacts
+backend/models/*.joblib
+backend/models/*.pkl
+backend/models/*.json
+!backend/models/.gitkeep

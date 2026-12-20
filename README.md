@@ -1,94 +1,169 @@
-# WeatherCast Colombo
+# Sri Lanka 24-Hour Weather AI
 
-WeatherCast is a Next.js and Tailwind dashboard for Colombo, Sri Lanka. It shows model-derived current conditions, 24 hourly forecasts, a seven-day outlook, and an interactive precipitation map. The hourly forecast includes temperature, surface pressure, relative humidity, wind speed and direction, and precipitation. Ollama or Gemini can interpret the selected PNG forecast frame. MongoDB Atlas stores the forecast and map data, recent analyses, and Discord alert deliveries.
+A full-stack, **\$0/month** portfolio weather intelligence web application for Sri Lanka. It delivers 24-hour district-level forecasts (`Asia/Colombo`), compares **Open-Meteo** numerical weather baselines against a custom **XGBoost** 24-hour lag & monsoon ML model, streams official **Sri Lanka Department of Meteorology** CAP/RSS advisories, and serves traffic through a multi-tier **Redis -> Neon Serverless Postgres -> Live API** read-through cache.
 
-The app reads the DWD ICON Global forecast through Open-Meteo and renders its own regional map of one-hour precipitation totals. Each frame is labeled with the end of that hour in Sri Lanka time. The dashboard links to the original Zoom Earth Colombo map. Zoom Earth restricts automated access. [Open-Meteo DWD ICON API](https://open-meteo.com/en/docs/dwd-api) · [Zoom Earth Colombo map](https://zoom.earth/places/sri-lanka/colombo/#map=precipitation/model=icon) · [Zoom Earth terms of service](https://zoom.earth/legal/terms/)
+---
 
-Use the public Open-Meteo endpoint for non-commercial projects. Configure a customer API key for commercial use. [Open-Meteo terms](https://open-meteo.com/en/terms)
+## Architecture
 
-## Run with Docker Compose
+```mermaid
+flowchart LR
+    User["User Browser"] --> Vercel["Vercel (Hobby Plan)<br/>Next.js App Router + Tailwind + Recharts + Leaflet"]
+    Vercel -->|"HTTPS REST (/api/*)"| Tunnel["Cloudflare Tunnel<br/>(HTTPS Reverse Proxy)"]
+    Tunnel --> API["Oracle Cloud Always Free VM<br/>FastAPI + XGBoost (Port 8000)"]
 
-Copy the environment template and fill in the integrations you want to enable.
+    subgraph OracleVM["Oracle Cloud Always Free Docker Network (Internal)"]
+        API <-->|"Hot Cache (15-20m TTL)<br/>Anti-Stampede Locks"| Redis["Redis 7.4 Alpine<br/>128MB Cap · allkeys-lru · Auth"]
+    end
 
-```sh
-cp .env.example .env
-docker compose up -d --build
+    API <-->|"Warm Cache + Model Runs<br/>(Pooled asyncpg / SSL)"| Neon["Neon Serverless Postgres<br/>(Free Plan)"]
+    API -->|"Hourly Forecast & Archive<br/>(No API Key)"| OpenMeteo["Open-Meteo API<br/>(CC BY 4.0)"]
+    API -->|"CAP / RSS Alerts"| MetDept["Sri Lanka Dept. of Meteorology<br/>was.meteo.gov.lk/cap/rss.xml"]
 ```
 
-On Windows PowerShell, use `Copy-Item .env.example .env` for the first line. Open `http://localhost` locally or `http://YOUR_VM_PUBLIC_IP` when the stack is running on your VM. The forecast and map work with the default environment. Enable image analysis and Discord alerts using the settings below.
+### Monorepo Layout
 
-| Variable | What it controls |
-| --- | --- |
-| `SITE_ADDRESS` | Defaults to `:80` for HTTP. Set a public DNS name to enable HTTPS through Caddy. |
-| `MONGODB_URI`, `MONGODB_DATABASE` | [Atlas application connection string](https://www.mongodb.com/docs/atlas/driver-connection/) and database name. Defaults to the `weathercast` database. AI analyses use memory when Atlas is unavailable. |
-| `OPEN_METEO_API_KEY` | Optional [Open-Meteo customer API key](https://open-meteo.com/en/pricing). |
-| `VISION_PROVIDER` | Select `ollama` or `gemini`. The standard Compose stack defaults to Gemini. |
-| `OLLAMA_BASE_URL` | Ollama's server URL. The Linux host override defaults to `http://127.0.0.1:11434`. |
-| `OLLAMA_MODEL` | Optional exact tag from `ollama list`. When empty, WeatherCast looks for an installed model that supports images. |
-| `OLLAMA_TIMEOUT_MS` | Maximum time for an Ollama inference request. Defaults to 120000 ms. |
-| `OLLAMA_KEEP_ALIVE` | How long Ollama keeps the model loaded. Leave blank for the server default or use `0s` to release memory immediately after a response. |
-| `OLLAMA_FORECAST_MODEL` | Optional exact tag for hourly Discord summaries. Leave blank for automatic text-model selection. |
-| `WEATHERCAST_PORT` | App port in the Linux host override. Defaults to 3000. Use an unused loopback port when other services already occupy it. |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | [Google AI Studio API key](https://aistudio.google.com/docs/api-key) and the vision-capable model ID. Defaults to [Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite). |
-| `GEMINI_DAILY_LIMIT` | Limits new Gemini requests per running server per UTC day. Defaults to 20. Google sets its own [pricing and quotas](https://aistudio.google.com/docs/pricing). |
-| `DISCORD_WEBHOOK_URL` | Channel webhook URL. Leave empty to disable alerts. |
-| `DISCORD_HOURLY_ENABLED` | Send one next-hour forecast message each hour. Defaults to `true`. |
-| `DISCORD_RAIN_ALERTS_ENABLED` | Also send a heavy-rain alert when the forecast meets the configured threshold. Defaults to `false`. |
-| `DISCORD_RAIN_THRESHOLD_MM` | One-hour precipitation total that triggers an alert. Defaults to 10 mm. Accepted range is 0.1–300 mm. |
-| `DISCORD_LOOKAHEAD_HOURS` | Forecast window for Discord alerts. Defaults to 6 hours. Accepted range is 1–23 hours. |
-| `DISCORD_CHECK_INTERVAL_MINUTES` | Time between alert checks. Defaults to 30 minutes. Accepted range is 5–120 minutes. |
-
-## Deploy to an Oracle Cloud Always Free VM
-
-1. Create an Always Free-eligible Ampere A1 Flex instance in your OCI home region with an Ubuntu Arm64 image and a public IP. Install Docker Engine and the Compose plugin. [OCI Always Free compute](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) · [Docker installation for Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
-2. Allow inbound TCP port 80 in the VM's OCI network security group or subnet security list and in any host firewall. Allow TCP port 443 for HTTPS. The Next.js port stays on the Compose network. [OCI security rules](https://docs.oracle.com/en-us/iaas/Content/Network/Concepts/securityrules.htm)
-3. Create a MongoDB Atlas Free cluster and a database user with read/write access to your app database. Add the VM's outbound public IP to the Atlas project access list. Save the driver URI in `.env`, with any special characters in the username or password URL-encoded. [Atlas driver connection guide](https://www.mongodb.com/docs/atlas/driver-connection/)
-4. Copy the project to the VM and fill in `.env`. For HTTPS, point your domain at the VM and set `SITE_ADDRESS` to that hostname. Caddy provisions and renews its certificate. [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https)
-5. Start the stack with `docker compose up -d --build`. Check it with `docker compose ps` and `docker compose logs --tail=100 weathercast proxy`.
-
-## Use Ollama already running on the VM
-
-On the Linux VM, check the installed models with `ollama list`. When Ollama is reachable at `127.0.0.1:11434`, use the host-network override below. It binds WeatherCast to loopback on `WEATHERCAST_PORT` and leaves ports 80 and 443 available to the VM's existing nginx. You can set `OLLAMA_MODEL` in `.env` to choose a specific installed vision model. [Docker host networking](https://docs.docker.com/engine/network/drivers/host/) · [Ollama vision API](https://docs.ollama.com/capabilities/vision)
-
-```sh
-docker compose -f compose.yaml -f compose.ollama-host.yaml up -d --build weathercast
+```text
+.
+├── backend/
+│   ├── app/
+│   │   ├── cache.py         # Shared redis.asyncio client + safe fallback + lock coalescing
+│   │   ├── config.py        # Environment-driven settings
+│   │   ├── database.py      # Async SQLAlchemy + asyncpg for Neon (pooled + unpooled DDL)
+│   │   ├── districts.py     # 15 curated Sri Lankan districts with coordinates
+│   │   ├── main.py          # FastAPI app, CORS, lifespan, hourly sync, REST routes
+│   │   ├── ml_model.py      # XGBoost inference + 24h lag/monsoon features + baseline fallback
+│   │   ├── services.py      # Read-through cache (Redis -> Neon -> Open-Meteo / Met RSS)
+│   │   └── train.py         # Standalone Open-Meteo Archive training pipeline
+│   ├── models/              # Saved weather_model.joblib artifact (gitignored)
+│   ├── compose.yml          # FastAPI + Redis 7.4 Alpine stack with healthchecks
+│   ├── Dockerfile           # Slim Python 3.11 image
+│   ├── requirements.txt
+│   └── .env.example
+├── frontend/
+│   ├── src/
+│   │   ├── app/             # Next.js App Router layout, styles, home page
+│   │   ├── components/      # AlertsBanner, KpiRow, ForecastCharts, SriLankaMap, HourlyStrip
+│   │   └── lib/             # API client & TypeScript types
+│   ├── package.json
+│   └── .env.example
+├── .gitignore
+├── LICENSE
+└── README.md
 ```
 
-Check the provider from the VM with `curl --fail http://127.0.0.1:3000/api/analysis`, substituting your chosen port. When using nginx, put this location in the server block that should serve WeatherCast. Match the upstream port to `WEATHERCAST_PORT` and increase `proxy_read_timeout` if you increase the Ollama timeout.
+---
 
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:3000;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_read_timeout 150s;
-}
+## Redis Memory & LRU Tuning Notes (Oracle Always Free)
+
+Running Redis alongside FastAPI + XGBoost on an Oracle Cloud Always Free VM (1 GB RAM on E2.1.Micro or up to 24 GB on Ampere A1.Flex) works reliably when Redis is bounded strictly as an ephemeral hot cache:
+
+- **Memory Cap**: `--maxmemory 128mb` prevents Redis from ever competing with Python/XGBoost or triggering the Linux OOM killer.
+- **Eviction Policy**: `--maxmemory-policy allkeys-lru` automatically evicts the least-recently-used district cache keys if memory fills up.
+- **Zero Disk Overhead**: `--appendonly no --save ""` disables RDB/AOF disk snapshots because **Neon Postgres** is the durable system-of-record.
+- **Network Isolation & Auth**: Redis is bound only to the private Docker `internal` bridge network (no `ports:` exposed to the host) and protected with `--requirepass`.
+- **Graceful Degradation**: Every Redis operation in `backend/app/cache.py` is wrapped in `try/except`, so a Redis restart or outage automatically falls through to Neon Postgres or Open-Meteo without returning 500s.
+
+---
+
+## Local Development (Windows / PowerShell)
+
+### 1. Configure Environment Files
+
+```powershell
+Copy-Item backend\.env.example backend\.env
+Copy-Item frontend\.env.example frontend\.env.local
 ```
 
-## Saved forecasts and Discord reports
+Edit `backend\.env` to set a `REDIS_PASSWORD` and (optionally for local dev) your Neon `DATABASE_URL` and `DATABASE_URL_UNPOOLED`. The backend still runs cleanly locally without Neon if `DATABASE_URL` is left blank.
 
-WeatherCast refreshes the Colombo forecast and regional precipitation grid through Open-Meteo once every four hours. The `weather_snapshots` collection keeps the latest successful copy of each. Dashboard requests, map changes, and Discord checks read those snapshots. The forecast view advances through the saved hours between updates. If a refresh fails, the last successful snapshot retains its original timestamp.
+### 2. Start Backend + Redis with Docker Compose
 
-To receive a next-hour forecast in Discord, create a webhook for your channel and set `DISCORD_WEBHOOK_URL` and `MONGODB_URI` in `.env`. Configure the Ollama server as described above. The message shows the hour in Sri Lanka time, the forecast readings, and a short Ollama summary. If Ollama is unavailable, the message shows the saved forecast readings with a notice. Atlas tracks delivery for each webhook and forecast hour. Apply configuration changes by running the Compose command for your deployment again. [Create a Discord webhook](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks)
-
-Set `DISCORD_RAIN_ALERTS_ENABLED=true` to also send heavy-rain alerts. The threshold uses the saved one-hour precipitation total. Check `docker compose logs weathercast` for delivery results.
-
-## Develop locally
-
-Use Node.js 24 or later.
-
-```sh
-npm ci
-npm run dev
+```powershell
+docker compose -f backend/compose.yml up -d --build
 ```
 
-Open `http://localhost:3000`. Run `npm run lint`, `npm run typecheck`, and `npm run build` to verify changes. To run the production build outside Docker, use `npm start`.
+Verify the backend health endpoint:
 
-| Endpoint | Response |
-| --- | --- |
-| `GET /api/health` | App liveness |
-| `GET /api/weather` | Current, hourly, and daily forecasts, plus timestamps for map frames |
-| `GET /api/weather/map?at=<encoded timestamp>` | PNG forecast map at a timestamp listed in `mapTimes` |
-| `GET /api/analysis` | Availability, provider, and model for image analysis |
-| `POST /api/analysis` | Image interpretation for the forecast timestamp in the JSON field `at` |
+```powershell
+Invoke-RestMethod http://localhost:8000/health | ConvertTo-Json -Depth 5
+```
+
+### 3. Train the XGBoost Model (One Command)
+
+Train directly inside the running API container (or in a local Python 3.11+ venv inside `backend/`):
+
+```powershell
+# Inside Docker container (recommended on Windows):
+docker compose -f backend/compose.yml exec api python -m app.train
+docker compose -f backend/compose.yml restart api
+
+# Or locally from backend\ with your Python venv activated:
+Set-Location backend
+python -m app.train
+```
+
+This pulls 180 days of hourly historical observations from the Open-Meteo Archive API across representative Sri Lankan districts, engineers 24-hour lag + Sri Lankan monsoon + cyclic features, logs validation MAE/RMSE, writes `backend/models/weather_model.joblib`, and records the run in Neon's `model_runs` table.
+
+### 4. Start the Next.js Frontend
+
+```powershell
+Set-Location frontend
+npm.cmd install
+npm.cmd run dev
+```
+
+Open `http://localhost:3000` in your browser.
+
+---
+
+## REST API Endpoints
+
+| Endpoint | Description |
+| :--- | :--- |
+| `GET /health` | API status, Redis ping latency, Neon connectivity, ML model status, and last background sync timestamp. |
+| `GET /api/districts` | Curated list of 15 Sri Lankan districts with coordinates and provinces. |
+| `GET /api/forecast?district=kalutara` | 24-hour `Asia/Colombo` forecast with Open-Meteo baseline, XGBoost prediction, delta, summary KPIs, `cache_source` (`redis` / `neon` / `live`), and attribution. |
+| `GET /api/alerts` | Parsed active advisories from the Sri Lanka Department of Meteorology CAP/RSS feed (`was.meteo.gov.lk/cap/rss.xml`). |
+
+---
+
+## Deployment Checklist (\$0/month Stack)
+
+### Part A: Neon Serverless Postgres (Free Plan)
+1. Create a free project on [Neon](https://neon.tech/).
+2. Copy both the **Pooled** connection string (`DATABASE_URL`) and the **Direct / Unpooled** connection string (`DATABASE_URL_UNPOOLED`).
+3. Keep both ready for `backend/.env` on your Oracle VM. Tables (`forecast_cache`, `alerts_cache`, `model_runs`, `forecast_evaluations`) are created automatically on startup using the unpooled URL.
+
+### Part B: Oracle Cloud Always Free VM + Cloudflare Tunnel
+1. Provision an **Always Free** Ubuntu VM (Ampere ARM `VM.Standard.A1.Flex` or `VM.Standard.E2.1.Micro`) in Oracle Cloud Infrastructure.
+2. Install Docker Engine & Docker Compose plugin on the VM.
+3. Clone this repository and create `backend/.env` with:
+   - Strong `REDIS_PASSWORD`
+   - `REDIS_URL=redis://redis:6379/0`
+   - Neon `DATABASE_URL` and `DATABASE_URL_UNPOOLED`
+   - `ALLOWED_ORIGINS=https://<your-project>.vercel.app`
+4. Start the stack and train the initial model:
+   ```bash
+   docker compose -f backend/compose.yml up -d --build
+   docker compose -f backend/compose.yml exec api python -m app.train
+   docker compose -f backend/compose.yml restart api
+   ```
+5. Install `cloudflared` and create a **Cloudflare Tunnel** pointing `https://api.<your-domain>` to `http://localhost:8000` (no public inbound port 8000 firewall rule needed on OCI).
+6. Verify `https://api.<your-domain>/health` returns `"status": "ok"`.
+
+### Part C: Vercel Frontend (Hobby Plan)
+1. Import this GitHub repository in [Vercel](https://vercel.com/).
+2. Set **Root Directory** to `frontend`.
+3. Add Environment Variable:
+   - `NEXT_PUBLIC_API_BASE_URL=https://api.<your-domain>`
+4. Deploy. Update `ALLOWED_ORIGINS` in Oracle's `backend/.env` with the final Vercel URL and run `docker compose -f backend/compose.yml up -d`.
+
+---
+
+## Attribution & License
+
+- Weather data provided by [Open-Meteo.com](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- Official weather advisories provided by the [Sri Lanka Department of Meteorology](https://www.meteo.gov.lk/).
+- Map tiles &copy; [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
+- Repository license: [MIT](LICENSE).
