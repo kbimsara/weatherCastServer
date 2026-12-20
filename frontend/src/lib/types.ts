@@ -117,6 +117,19 @@ export interface DiscordNotifyResponse {
   message?: string;
   district?: string;
   alerts_included?: number;
+  hour_label?: string;
+  rain_probability?: number;
+}
+
+export interface NotificationSettingsResponse {
+  district_slug: string;
+  hourly_enabled: boolean;
+  has_webhook_override: boolean;
+  has_server_webhook: boolean;
+  last_hourly_sent_at: string | null;
+  updated_by: string | null;
+  updated_at: string | null;
+  immediate_notification?: DiscordNotifyResponse | null;
 }
 
 export const FALLBACK_DISTRICTS: District[] = [

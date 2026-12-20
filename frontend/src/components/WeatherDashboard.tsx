@@ -392,6 +392,7 @@ export function WeatherDashboard() {
         <DiscordPanel
           token={authToken}
           username={authUsername}
+          districts={districts}
           selectedDistrict={selectedDistrict}
           onAuthExpired={handleSignOut}
         />

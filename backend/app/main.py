@@ -15,9 +15,19 @@ from app.auth import authenticate_user, create_access_token, get_current_user
 from app.cache import redis_cache
 from app.config import settings
 from app.database import neon_db
-from app.discord_notify import send_forecast_notification, send_test_notification
+from app.discord_notify import (
+    send_forecast_notification,
+    send_next_hour_notification,
+    send_test_notification,
+)
 from app.districts import DEFAULT_DISTRICT_SLUG, list_districts
 from app.ml_model import weather_ml_model
+from app.notify_store import (
+    get_notification_settings,
+    mark_hourly_sent,
+    public_notification_settings,
+    save_notification_settings,
+)
 from app.services import (
     find_nearest_district,
     get_forecast_for_district,
@@ -38,6 +48,22 @@ async def _background_sync_loop() -> None:
     await asyncio.sleep(2)
     while True:
         await run_hourly_sync_and_cleanup()
+        try:
+            cfg = await get_notification_settings()
+            if cfg.get("hourly_enabled"):
+                await send_next_hour_notification(
+                    district_slug=cfg.get("district_slug", DEFAULT_DISTRICT_SLUG),
+                    username="hourly-scheduler",
+                    webhook_url=cfg.get("webhook_url"),
+                    is_scheduled=True,
+                )
+                await mark_hourly_sent()
+                logger.info(
+                    "Sent scheduled hourly next-hour notification for %s",
+                    cfg.get("district_slug"),
+                )
+        except Exception as exc:
+            logger.warning("Scheduled hourly Discord notification failed: %s", exc)
         await asyncio.sleep(max(300, settings.sync_interval_seconds))
 
 
@@ -88,6 +114,13 @@ class DiscordTestRequest(BaseModel):
 class DiscordForecastRequest(BaseModel):
     district: str = DEFAULT_DISTRICT_SLUG
     webhook_url: str | None = None
+
+
+class NotificationSettingsRequest(BaseModel):
+    district_slug: str = DEFAULT_DISTRICT_SLUG
+    hourly_enabled: bool = True
+    webhook_url: str | None = None
+    send_now: bool = False
 
 
 @app.get("/health")
@@ -216,3 +249,75 @@ async def api_discord_forecast(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Discord webhook delivery failed: {exc}",
         ) from exc
+
+
+@app.post("/api/notifications/discord/next-hour")
+async def api_discord_next_hour(
+    body: DiscordForecastRequest,
+    username: str = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        return await send_next_hour_notification(
+            district_slug=body.district,
+            username=username,
+            webhook_url=body.webhook_url,
+            is_scheduled=False,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        logger.warning("Discord next-hour webhook failed for %s: %s", body.district, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Discord webhook delivery failed: {exc}",
+        ) from exc
+
+
+@app.get("/api/notifications/settings")
+async def api_get_notification_settings(
+    _username: str = Depends(get_current_user),
+) -> dict[str, Any]:
+    raw = await get_notification_settings()
+    return public_notification_settings(raw)
+
+
+@app.post("/api/notifications/settings")
+async def api_save_notification_settings(
+    body: NotificationSettingsRequest,
+    username: str = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        saved = await save_notification_settings(
+            district_slug=body.district_slug,
+            hourly_enabled=body.hourly_enabled,
+            updated_by=username,
+            webhook_url=body.webhook_url,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    immediate_result: dict[str, Any] | None = None
+    if body.send_now:
+        try:
+            immediate_result = await send_next_hour_notification(
+                district_slug=saved["district_slug"],
+                username=username,
+                webhook_url=saved.get("webhook_url"),
+                is_scheduled=False,
+            )
+            await mark_hourly_sent()
+            saved = await get_notification_settings()
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Settings saved, but Discord delivery failed: {exc}",
+            ) from exc
+
+    return {
+        **public_notification_settings(saved),
+        "immediate_notification": immediate_result,
+    }

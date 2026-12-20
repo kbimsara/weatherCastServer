@@ -7,6 +7,7 @@ import type {
   DistrictsResponse,
   ForecastResponse,
   NearestDistrictResponse,
+  NotificationSettingsResponse,
 } from "./types";
 
 export const API_BASE_URL =
@@ -165,6 +166,55 @@ export function sendDiscordForecast(
     headers: { Authorization: `Bearer ${token}` },
     body: JSON.stringify({
       district: districtSlug,
+      ...(trimmed ? { webhook_url: trimmed } : {}),
+    }),
+  });
+}
+
+export function sendDiscordNextHour(
+  token: string,
+  districtSlug: string,
+  webhookUrl?: string
+): Promise<DiscordNotifyResponse> {
+  const trimmed = webhookUrl?.trim();
+  return requestJson<DiscordNotifyResponse>("/api/notifications/discord/next-hour", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      district: districtSlug,
+      ...(trimmed ? { webhook_url: trimmed } : {}),
+    }),
+  });
+}
+
+export function fetchNotificationSettings(
+  token: string,
+  signal?: AbortSignal
+): Promise<NotificationSettingsResponse> {
+  return requestJson<NotificationSettingsResponse>("/api/notifications/settings", {
+    method: "GET",
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+}
+
+export function saveNotificationSettings(
+  token: string,
+  payload: {
+    district_slug: string;
+    hourly_enabled: boolean;
+    webhook_url?: string;
+    send_now?: boolean;
+  }
+): Promise<NotificationSettingsResponse> {
+  const trimmed = payload.webhook_url?.trim();
+  return requestJson<NotificationSettingsResponse>("/api/notifications/settings", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      district_slug: payload.district_slug,
+      hourly_enabled: payload.hourly_enabled,
+      send_now: Boolean(payload.send_now),
       ...(trimmed ? { webhook_url: trimmed } : {}),
     }),
   });

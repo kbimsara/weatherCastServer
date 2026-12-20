@@ -165,3 +165,96 @@ async def send_forecast_notification(
         "district": district["slug"],
         "alerts_included": len(alerts),
     }
+
+
+async def send_next_hour_notification(
+    district_slug: str,
+    username: str,
+    webhook_url: str | None = None,
+    is_scheduled: bool = False,
+) -> dict[str, Any]:
+    target_url = _resolve_webhook_url(webhook_url)
+    forecast_payload, cache_source = await get_forecast_for_district(district_slug)
+    alerts_payload, _ = await get_weather_alerts()
+
+    district = forecast_payload["district"]
+    hourly: list[dict[str, Any]] = forecast_payload.get("hourly", [])
+    if not hourly:
+        raise ValueError(f"No hourly forecast points available for {district_slug}")
+
+    # Index 1 is the upcoming next hour; fall back to index 0 if only 1 point exists
+    next_hr = hourly[1] if len(hourly) > 1 else hourly[0]
+    alerts: list[dict[str, Any]] = alerts_payload.get("alerts", [])
+
+    rain_prob = int(next_hr.get("precipitation_probability", 0) or 0)
+    has_high = any(a.get("severity") == "high" for a in alerts)
+    if has_high or rain_prob >= 75:
+        embed_color = 0xEF4444
+    elif rain_prob >= 40 or alerts:
+        embed_color = 0xF59E0B
+    else:
+        embed_color = 0x10B981
+
+    rain_outlook = (
+        "High chance of rain"
+        if rain_prob >= 70
+        else "Moderate chance of showers"
+        if rain_prob >= 40
+        else "Low rain possibility"
+    )
+    trigger_label = "Hourly Auto-Update" if is_scheduled else f"Manual by `{username}`"
+
+    embed = {
+        "title": f"Next-Hour Weather Possibility — {district['name']} ({next_hr.get('hour_label', 'Next Hr')})",
+        "description": (
+            f"**Outlook:** {next_hr.get('weather_label', 'Variable')} ({rain_outlook}) • "
+            f"**Trigger:** {trigger_label}"
+        ),
+        "color": embed_color,
+        "fields": [
+            {
+                "name": "Next-Hour Temp",
+                "value": (
+                    f"Open-Meteo: **{next_hr.get('baseline_temp_c')}°C**\n"
+                    f"XGBoost ML: **{next_hr.get('ml_temp_c')}°C** ({next_hr.get('delta_c', 0):+.2f}°C)"
+                ),
+                "inline": True,
+            },
+            {
+                "name": "Rain Possibility",
+                "value": (
+                    f"Probability: **{rain_prob}%**\n"
+                    f"Expected: **{next_hr.get('precipitation_mm', 0)} mm**"
+                ),
+                "inline": True,
+            },
+            {
+                "name": "Wind & Humidity",
+                "value": (
+                    f"Wind: **{next_hr.get('wind_speed_kmh')} km/h**\n"
+                    f"Humidity: **{next_hr.get('relative_humidity')}%**"
+                ),
+                "inline": True,
+            },
+        ],
+        "footer": {
+            "text": f"Asia/Colombo • Open-Meteo (CC BY 4.0) • Active Alerts: {len(alerts)} • Cache: {cache_source}"
+        },
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+    await _post_discord_webhook(
+        target_url,
+        {
+            "username": "Sri Lanka Weather AI",
+            "embeds": [embed],
+        },
+    )
+
+    return {
+        "status": "sent",
+        "type": "next_hour",
+        "district": district["slug"],
+        "hour_label": next_hr.get("hour_label"),
+        "rain_probability": rain_prob,
+    }
