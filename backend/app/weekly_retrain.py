@@ -13,11 +13,13 @@ from typing import Any
 from app.cache import _build_redis_url
 from app.config import settings
 from app.districts import DISTRICTS
+from app.mongo_db import sync_weather_history_sync, upsert_retrain_state_sync
 from app.train import FAST_TRAINING_DISTRICTS, train_model
 from app.weather_data_store import (
     DEFAULT_DAYS_BACK,
     FAST_DAYS_BACK,
     atomic_write_json,
+    load_weather_store,
     update_weather_store,
 )
 
@@ -306,6 +308,7 @@ def run_weekly_retrain_cycle(
     target_slugs = FAST_TRAINING_DISTRICTS if fast else tuple(d.slug for d in DISTRICTS)
 
     try:
+        updated_store: dict[str, Any] | None = None
         if not skip_fetch:
             logger.info(
                 "Weekly retrain step 1/3: updating JSON store at %s (days_back=%d, districts=%d)",
@@ -313,7 +316,7 @@ def run_weekly_retrain_cycle(
                 effective_days_back,
                 len(target_slugs),
             )
-            update_weather_store(
+            updated_store = update_weather_store(
                 json_path=target_json_path,
                 target_slugs=target_slugs,
                 days_back=effective_days_back,
@@ -350,11 +353,34 @@ def run_weekly_retrain_cycle(
         }
         _save_retrain_state(new_state, state_path)
 
+        mongo_sync: dict[str, Any] | None = None
+        if settings.mongodb_uri:
+            try:
+                upsert_retrain_state_sync(new_state)
+            except Exception as exc:
+                logger.warning("Could not sync retrain state to MongoDB Atlas: %s", exc)
+
+            if settings.mongodb_sync_history:
+                try:
+                    store_to_sync = (
+                        updated_store
+                        if updated_store is not None
+                        else load_weather_store(target_json_path)
+                    )
+                    if store_to_sync.get("districts"):
+                        mongo_sync = sync_weather_history_sync(
+                            store_to_sync,
+                            max_history_days=settings.max_history_days,
+                        )
+                except Exception as exc:
+                    logger.warning("Could not sync weather history to MongoDB Atlas: %s", exc)
+
         return {
             "status": new_state["status"],
             "started_at": started_at.isoformat(),
             "finished_at": finished_at.isoformat(),
             "cache_invalidated": cache_invalidated,
+            "mongo_sync": mongo_sync,
             "state": new_state,
             "result": summary,
         }
@@ -372,6 +398,11 @@ def run_weekly_retrain_cycle(
             _save_retrain_state(error_state, state_path)
         except Exception as state_exc:
             logger.warning("Could not persist error state: %s", state_exc)
+        if settings.mongodb_uri:
+            try:
+                upsert_retrain_state_sync(error_state)
+            except Exception as mongo_exc:
+                logger.warning("Could not sync error retrain state to MongoDB Atlas: %s", mongo_exc)
         logger.exception("Weekly retrain cycle failed: %s", exc)
         raise
     finally:

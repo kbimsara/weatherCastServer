@@ -23,7 +23,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from app import config, main, services, train, weather_data_store, weekly_retrain
+from app import config, main, mongo_db, services, train, weather_data_store, weekly_retrain
 from app.auth import create_access_token
 from app.ml_model import FEATURE_COLUMNS, WeatherMLModel, build_feature_frame
 
@@ -857,6 +857,191 @@ class TestFastApiEndpoints(unittest.IsolatedAsyncioTestCase):
                     json={"fast": True, "skip_fetch": True},
                 )
         self.assertEqual(resp.status_code, 409)
+
+
+# ── 8. MongoDB Atlas M0 Integration Tests ──
+
+class TestMongoDbIntegration(unittest.IsolatedAsyncioTestCase):
+    def test_redact_mongo_error_strips_credentials(self) -> None:
+        raw_uri = "mongodb+srv://alice:s3cr3tPass!@cluster0.example.mongodb.net/weathercast?retryWrites=true"
+        err = f"Auth failed for {raw_uri} and mongodb://bob:hunter2@db.local:27017/app"
+        redacted = mongo_db.redact_mongo_error(err, raw_uri)
+        self.assertNotIn("alice", redacted)
+        self.assertNotIn("s3cr3tPass!", redacted)
+        self.assertNotIn("bob", redacted)
+        self.assertNotIn("hunter2", redacted)
+        self.assertIn("[REDACTED_MONGODB_URI]", redacted)
+        self.assertIn("mongodb://***:***@db.local:27017/app", redacted)
+
+    def test_build_daily_buckets_groups_and_prunes(self) -> None:
+        start_dt = date(2026, 12, 1)
+        store = {
+            "schema_version": 1,
+            "date_range": {"start": "2026-12-01", "end": "2026-12-05"},
+            "districts": {
+                "colombo": {
+                    "name": "Colombo",
+                    "latitude": 6.9271,
+                    "longitude": 79.8612,
+                    "records": _make_hourly_records(start_dt, 5),
+                },
+                "kandy": {
+                    "name": "Kandy",
+                    "latitude": 7.2906,
+                    "longitude": 80.6337,
+                    "records": _make_hourly_records(start_dt, 5),
+                },
+            },
+        }
+        buckets, cutoff_str = mongo_db._build_daily_buckets(store, max_history_days=3)
+        self.assertEqual(cutoff_str, "2026-12-03")
+        # 2 districts * 3 retained days (Dec 3, 4, 5)
+        self.assertEqual(len(buckets), 6)
+        self.assertTrue(all(b["date"] >= "2026-12-03" for b in buckets))
+        self.assertTrue(all(len(b["records"]) == 24 for b in buckets))
+
+    async def test_ping_unconfigured_and_redacts_failure(self) -> None:
+        db = mongo_db.MongoDatabase()
+        unconfigured = dataclasses.replace(config.settings, mongodb_uri=None, mongodb_db="weathercast")
+        with patch.object(mongo_db, "settings", unconfigured):
+            res = await db.ping()
+        self.assertFalse(res["configured"])
+        self.assertFalse(res["connected"])
+        self.assertEqual(res["database"], "weathercast")
+
+        secret_uri = "mongodb+srv://user:topsecret@cluster.mongodb.net/weathercast"
+        configured = dataclasses.replace(config.settings, mongodb_uri=secret_uri, mongodb_db="weathercast")
+        db._client = MagicMock()
+        db._db = MagicMock()
+        db._client.admin.command = AsyncMock(side_effect=RuntimeError(f"Failed connecting to {secret_uri}"))
+        with patch.object(mongo_db, "settings", configured):
+            err_res = await db.ping()
+        self.assertTrue(err_res["configured"])
+        self.assertFalse(err_res["connected"])
+        self.assertNotIn("topsecret", err_res["error"])
+        self.assertNotIn("user:", err_res["error"])
+
+    async def test_connect_and_init_creates_expected_indexes(self) -> None:
+        secret_uri = "mongodb+srv://user:pass@cluster.mongodb.net/weathercast"
+        configured = dataclasses.replace(config.settings, mongodb_uri=secret_uri, mongodb_db="weathercast")
+        collections: dict[str, MagicMock] = {}
+
+        def _get_coll(name: str) -> MagicMock:
+            if name not in collections:
+                c = MagicMock()
+                c.create_index = AsyncMock()
+                collections[name] = c
+            return collections[name]
+
+        fake_db = MagicMock()
+        fake_db.__getitem__.side_effect = _get_coll
+        fake_client = MagicMock()
+        fake_client.__getitem__.return_value = fake_db
+        fake_client.admin.command = AsyncMock(return_value={"ok": 1})
+
+        db = mongo_db.MongoDatabase()
+        captured_kwargs: dict[str, object] = {}
+
+        def _fake_motor(uri: str, **kwargs: object) -> MagicMock:
+            captured_kwargs.update(kwargs)
+            return fake_client
+
+        with (
+            patch.object(mongo_db, "settings", configured),
+            patch("motor.motor_asyncio.AsyncIOMotorClient", side_effect=_fake_motor),
+        ):
+            await db.connect_and_init()
+
+        self.assertEqual(captured_kwargs["maxPoolSize"], 10)
+        self.assertEqual(captured_kwargs["minPoolSize"], 0)
+        self.assertEqual(captured_kwargs["w"], "majority")
+        self.assertEqual(captured_kwargs["appName"], "weathercast-api")
+        self.assertEqual(
+            set(collections.keys()),
+            {"forecast_cache", "alerts_cache", "model_runs", "weather_history_daily"},
+        )
+        collections["forecast_cache"].create_index.assert_any_await("expires_at", expireAfterSeconds=0)
+        collections["alerts_cache"].create_index.assert_any_await("expires_at", expireAfterSeconds=0)
+        collections["weather_history_daily"].create_index.assert_any_await(
+            [("district_slug", 1), ("date", 1)],
+            unique=True,
+        )
+
+    def test_sync_weather_history_sync_upserts_prunes_and_closes(self) -> None:
+        secret_uri = "mongodb+srv://u:p@cluster.mongodb.net/weathercast"
+        configured = dataclasses.replace(config.settings, mongodb_uri=secret_uri, mongodb_db="weathercast")
+        fake_coll = MagicMock()
+        fake_coll.delete_many.return_value = MagicMock(deleted_count=4)
+        fake_client = MagicMock()
+        fake_client.__getitem__.return_value.__getitem__.return_value = fake_coll
+
+        store = {
+            "date_range": {"start": "2026-12-01", "end": "2026-12-03"},
+            "districts": {
+                "colombo": {
+                    "name": "Colombo",
+                    "latitude": 6.9271,
+                    "longitude": 79.8612,
+                    "records": _make_hourly_records(date(2026, 12, 1), 3),
+                }
+            },
+        }
+        with (
+            patch.object(mongo_db, "settings", configured),
+            patch("pymongo.MongoClient", return_value=fake_client),
+        ):
+            res = mongo_db.sync_weather_history_sync(store, max_history_days=2)
+
+        self.assertTrue(res["synced"])
+        self.assertEqual(res["buckets"], 2)
+        self.assertEqual(res["pruned"], 4)
+        self.assertEqual(res["cutoff_date"], "2026-12-02")
+        fake_coll.bulk_write.assert_called_once()
+        fake_coll.delete_many.assert_called_once_with({"date": {"$lt": "2026-12-02"}})
+        fake_client.close.assert_called_once()
+
+    async def test_services_forecast_and_alerts_fallback_to_mongodb(self) -> None:
+        sample_forecast = {"district": {"slug": "colombo"}, "hourly": []}
+        sample_alerts = {"alerts": [], "count": 0}
+        with (
+            patch.object(services.redis_cache, "get_json", AsyncMock(return_value=None)),
+            patch.object(services.redis_cache, "set_json", AsyncMock(return_value=True)) as mock_set_redis,
+            patch.object(services.neon_db, "get_forecast_cache", AsyncMock(return_value=None)),
+            patch.object(services.neon_db, "get_alerts_cache", AsyncMock(return_value=None)),
+            patch.object(services.mongo_db, "get_forecast_cache", AsyncMock(return_value=dict(sample_forecast))),
+            patch.object(services.mongo_db, "get_alerts_cache", AsyncMock(return_value=dict(sample_alerts))),
+        ):
+            fc, fc_src = await services.get_forecast_for_district("colombo")
+            al, al_src = await services.get_weather_alerts()
+
+        self.assertEqual(fc_src, "mongodb")
+        self.assertEqual(fc["cache_source"], "mongodb")
+        self.assertEqual(al_src, "mongodb")
+        self.assertEqual(al["cache_source"], "mongodb")
+        self.assertEqual(mock_set_redis.await_count, 2)
+
+    async def test_health_and_ml_status_expose_mongodb_and_fallback_run(self) -> None:
+        transport = httpx.ASGITransport(app=main.app)
+        token = create_access_token("admin")
+        mongo_ping = {"connected": True, "configured": True, "database": "weathercast", "latency_ms": 12.3, "error": None}
+        mongo_run = {"model_name": "XGB-Mongo", "mae": 0.812, "rmse": 1.12}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            with (
+                patch.object(main.redis_cache, "ping", AsyncMock(return_value={"connected": True, "latency_ms": 0.5, "error": None})),
+                patch.object(main.neon_db, "ping", AsyncMock(return_value={"configured": False, "connected": False})),
+                patch.object(main.neon_db, "get_latest_model_run", AsyncMock(return_value=None)),
+                patch.object(main.mongo_db, "ping", AsyncMock(return_value=mongo_ping)),
+                patch.object(main.mongo_db, "get_latest_model_run", AsyncMock(return_value=mongo_run)),
+            ):
+                r_health = await client.get("/health")
+                r_status = await client.get("/api/ml/status", headers={"Authorization": f"Bearer {token}"})
+
+        self.assertEqual(r_health.status_code, 200)
+        hbody = r_health.json()
+        self.assertEqual(hbody["mongodb"], mongo_ping)
+        self.assertEqual(hbody["model"]["latest_db_run"], mongo_run)
+        self.assertEqual(r_status.status_code, 200)
+        self.assertEqual(r_status.json()["mongodb"], mongo_ping)
 
 
 if __name__ == "__main__":

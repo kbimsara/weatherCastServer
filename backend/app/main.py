@@ -23,6 +23,7 @@ from app.discord_notify import (
 )
 from app.districts import DEFAULT_DISTRICT_SLUG, list_districts
 from app.ml_model import weather_ml_model
+from app.mongo_db import mongo_db
 from app.notify_store import (
     get_notification_settings,
     mark_hourly_sent,
@@ -162,6 +163,7 @@ async def lifespan(_app: FastAPI):
     logger.info("Starting %s v%s", settings.app_name, settings.app_version)
     await redis_cache.connect(settings.redis_url, settings.redis_password)
     await neon_db.connect_and_init()
+    await mongo_db.connect_and_init()
     weather_ml_model.load()
 
     sync_task = asyncio.create_task(_background_sync_loop())
@@ -177,6 +179,7 @@ async def lifespan(_app: FastAPI):
             await retrain_task
         await redis_cache.close()
         await neon_db.close()
+        await mongo_db.close()
         logger.info("Shutdown complete")
 
 
@@ -228,7 +231,10 @@ class RetrainRequest(BaseModel):
 async def health_check() -> dict[str, Any]:
     redis_status = await redis_cache.ping()
     neon_status = await neon_db.ping()
+    mongo_status = await mongo_db.ping()
     latest_run = await neon_db.get_latest_model_run()
+    if latest_run is None:
+        latest_run = await mongo_db.get_latest_model_run()
     retrain_state = load_retrain_state()
 
     return {
@@ -238,6 +244,7 @@ async def health_check() -> dict[str, Any]:
         "timezone": settings.timezone,
         "redis": redis_status,
         "neon": neon_status,
+        "mongodb": mongo_status,
         "model": {
             **weather_ml_model.metadata,
             "latest_db_run": latest_run,
@@ -441,9 +448,11 @@ async def api_ml_status(
     _username: str = Depends(get_current_user),
 ) -> dict[str, Any]:
     retrain_state = load_retrain_state()
+    mongo_status = await mongo_db.ping()
     return {
         "model": weather_ml_model.metadata,
         "weather_data_json": get_weather_store_summary(),
+        "mongodb": mongo_status,
         "retrain_state": retrain_state,
         "weekly_retrain": {
             "enabled": settings.weekly_retrain_enabled,

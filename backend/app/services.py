@@ -17,6 +17,7 @@ from app.config import settings
 from app.database import neon_db
 from app.districts import DEFAULT_DISTRICT_SLUG, DISTRICTS, District, get_district
 from app.ml_model import weather_ml_model
+from app.mongo_db import mongo_db
 
 logger = logging.getLogger(__name__)
 COLOMBO_TZ = ZoneInfo("Asia/Colombo")
@@ -263,6 +264,17 @@ async def get_forecast_for_district(slug: str | None) -> tuple[dict[str, Any], s
         neon_payload["cache_source"] = "neon"
         return neon_payload, "neon"
 
+    # 2b. MongoDB Atlas warm cache
+    mongo_payload = await mongo_db.get_forecast_cache(district.slug)
+    if mongo_payload is not None:
+        await redis_cache.set_json(
+            cache_key,
+            mongo_payload,
+            ttl_seconds=settings.forecast_cache_ttl_seconds,
+        )
+        mongo_payload["cache_source"] = "mongodb"
+        return mongo_payload, "mongodb"
+
     # 3. Request coalescing lock before hitting Open-Meteo
     acquired = await redis_cache.acquire_lock(lock_key, ttl_seconds=15)
     if not acquired:
@@ -278,6 +290,7 @@ async def get_forecast_for_district(slug: str | None) -> tuple[dict[str, Any], s
             seconds=settings.neon_cache_ttl_seconds
         )
         await neon_db.upsert_forecast_cache(district.slug, live_payload, expires_at)
+        await mongo_db.upsert_forecast_cache(district.slug, live_payload, expires_at)
         await redis_cache.set_json(
             cache_key,
             live_payload,
@@ -352,6 +365,16 @@ async def get_weather_alerts() -> tuple[dict[str, Any], str]:
         neon_payload["cache_source"] = "neon"
         return neon_payload, "neon"
 
+    mongo_payload = await mongo_db.get_alerts_cache("met_dept_rss")
+    if mongo_payload is not None:
+        await redis_cache.set_json(
+            cache_key,
+            mongo_payload,
+            ttl_seconds=settings.alerts_cache_ttl_seconds,
+        )
+        mongo_payload["cache_source"] = "mongodb"
+        return mongo_payload, "mongodb"
+
     acquired = await redis_cache.acquire_lock(lock_key, ttl_seconds=15)
     if not acquired:
         await asyncio.sleep(0.35)
@@ -367,6 +390,7 @@ async def get_weather_alerts() -> tuple[dict[str, Any], str]:
         )
         if live_payload.get("error") is None:
             await neon_db.upsert_alerts_cache(live_payload, expires_at, "met_dept_rss")
+            await mongo_db.upsert_alerts_cache(live_payload, expires_at, "met_dept_rss")
             await redis_cache.set_json(
                 cache_key,
                 live_payload,

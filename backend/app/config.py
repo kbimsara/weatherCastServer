@@ -46,6 +46,16 @@ class Settings:
         default_factory=lambda: os.getenv("DATABASE_URL_UNPOOLED") or None
     )
 
+    mongodb_uri: str | None = field(
+        default_factory=lambda: os.getenv("MONGODB_URI") or None
+    )
+    mongodb_db: str = field(
+        default_factory=lambda: os.getenv("MONGODB_DB", "weathercast").strip() or "weathercast"
+    )
+    mongodb_sync_history: bool = field(
+        default_factory=lambda: _parse_bool(os.getenv("MONGODB_SYNC_HISTORY"), default=True)
+    )
+
     allowed_origins: list[str] = field(
         default_factory=lambda: _parse_origins(os.getenv("ALLOWED_ORIGINS"))
     )

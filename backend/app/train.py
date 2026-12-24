@@ -23,6 +23,7 @@ from app.config import settings
 from app.database import neon_db
 from app.districts import DISTRICTS
 from app.ml_model import FEATURE_COLUMNS, build_feature_frame
+from app.mongo_db import record_model_run_sync
 from app.weather_data_store import (
     DATAFRAME_COLUMNS,
     DEFAULT_CHUNK_DAYS,
@@ -496,6 +497,26 @@ def train_model(
                 logger.warning("Could not record model run in Neon Postgres: %s", exc)
         else:
             logger.info("DATABASE_URL not set; skipping Neon model_runs insert")
+
+        if settings.mongodb_uri:
+            try:
+                recorded = record_model_run_sync(
+                    model_name=str(bundle["model_name"]),
+                    mae=mae,
+                    rmse=rmse,
+                    sample_count=int(len(dataset)),
+                    districts_used=used_slugs,
+                    artifact_path=str(resolved_model_path),
+                    baseline_mae=baseline_mae,
+                    baseline_rmse=baseline_rmse,
+                    feature_count=len(FEATURE_COLUMNS),
+                    promoted=promoted,
+                    promotion_reason=promotion_reason,
+                )
+                if recorded:
+                    logger.info("Recorded training run metadata in MongoDB Atlas model_runs collection")
+            except Exception as exc:
+                logger.warning("Could not record model run in MongoDB Atlas: %s", exc)
     else:
         logger.info(
             "Challenger rejected (%s); keeping existing artifact at %s untouched",
