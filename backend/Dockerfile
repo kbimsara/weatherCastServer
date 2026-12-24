@@ -4,6 +4,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     MODEL_PATH=/app/models/weather_model.joblib \
+    DATA_DIR=/app/data \
+    WEEKLY_RETRAIN_ENABLED=true \
     AUTO_TRAIN_ON_STARTUP=true
 
 WORKDIR /app
@@ -11,7 +13,8 @@ WORKDIR /app
 # libgomp1 is required by XGBoost on Debian slim images
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 curl \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /app/data /app/models
 
 COPY requirements.txt .
 RUN pip install --upgrade pip && pip install -r requirements.txt

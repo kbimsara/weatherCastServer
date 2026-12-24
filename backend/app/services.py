@@ -105,7 +105,7 @@ async def _fetch_open_meteo_forecast(district: District) -> dict[str, Any]:
                 "weather_code",
             ]
         ),
-        "past_days": 2,
+        "past_days": 3,
         "forecast_days": 2,
         "timezone": settings.timezone,
     }

@@ -45,3 +45,8 @@ backend/models/*.joblib
 backend/models/*.pkl
 backend/models/*.json
 !backend/models/.gitkeep
+
+# Persistent weather history & retrain state
+backend/data/*.json
+backend/data/*.tmp
+!backend/data/.gitkeep

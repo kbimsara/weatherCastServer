@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 import httpx
 from pydantic import BaseModel
 
@@ -35,12 +36,101 @@ from app.services import (
     get_weather_alerts,
     run_hourly_sync_and_cleanup,
 )
+from app.train import load_training_history
+from app.weather_data_store import get_weather_store_summary
+from app.weekly_retrain import (
+    FORECAST_CACHE_PREFIX,
+    RetrainAlreadyRunningError,
+    is_retrain_due,
+    is_retrain_running,
+    load_retrain_state,
+    run_weekly_retrain_cycle,
+)
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+# ── Background Schedulers ──
+
+_retrain_async_lock = asyncio.Lock()
+_retrain_background_tasks: set[asyncio.Task[Any]] = set()
+
+
+def _on_background_retrain_done(task: asyncio.Task[Any]) -> None:
+    _retrain_background_tasks.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("Background ML retrain task exited with error: %s", exc)
+
+
+async def _execute_retrain_holding_lock(
+    *,
+    fast: bool = False,
+    skip_fetch: bool = False,
+    force_promote: bool = False,
+    days_back: int | None = None,
+) -> dict[str, Any]:
+    try:
+        outcome = await asyncio.to_thread(
+            run_weekly_retrain_cycle,
+            fast=fast,
+            skip_fetch=skip_fetch,
+            force_promote=force_promote,
+            days_back=days_back,
+        )
+        if outcome["result"].get("promoted"):
+            invalidated = await redis_cache.delete_by_prefix(FORECAST_CACHE_PREFIX)
+            outcome["cache_invalidated"] = invalidated
+            weather_ml_model.load()
+            logger.info("Promoted model reloaded and invalidated %d forecast cache keys", invalidated)
+        return outcome
+    except Exception as exc:
+        logger.warning("Retrain execution failed: %s", exc)
+        raise
+    finally:
+        _retrain_async_lock.release()
+
+
+async def _run_retrain_and_invalidate(
+    *,
+    fast: bool = False,
+    skip_fetch: bool = False,
+    force_promote: bool = False,
+    days_back: int | None = None,
+) -> dict[str, Any]:
+    if _retrain_async_lock.locked() or is_retrain_running():
+        raise RetrainAlreadyRunningError("A weekly retrain cycle is already running")
+
+    await _retrain_async_lock.acquire()
+    return await _execute_retrain_holding_lock(
+        fast=fast,
+        skip_fetch=skip_fetch,
+        force_promote=force_promote,
+        days_back=days_back,
+    )
+
+
+async def _weekly_retrain_loop() -> None:
+    await asyncio.sleep(30)
+    while True:
+        if settings.weekly_retrain_enabled and is_retrain_due():
+            logger.info("Weekly retrain is due; starting background cycle")
+            try:
+                await _run_retrain_and_invalidate(
+                    fast=False,
+                    skip_fetch=False,
+                    force_promote=False,
+                )
+            except RetrainAlreadyRunningError:
+                logger.info("Skipping scheduled weekly retrain because another run is active")
+            except Exception as exc:
+                logger.warning("Scheduled weekly retrain failed: %s", exc)
+        await asyncio.sleep(3600)
 
 
 async def _background_sync_loop() -> None:
@@ -75,12 +165,16 @@ async def lifespan(_app: FastAPI):
     weather_ml_model.load()
 
     sync_task = asyncio.create_task(_background_sync_loop())
+    retrain_task = asyncio.create_task(_weekly_retrain_loop())
     try:
         yield
     finally:
         sync_task.cancel()
+        retrain_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await sync_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await retrain_task
         await redis_cache.close()
         await neon_db.close()
         logger.info("Shutdown complete")
@@ -123,11 +217,19 @@ class NotificationSettingsRequest(BaseModel):
     send_now: bool = False
 
 
+class RetrainRequest(BaseModel):
+    fast: bool = False
+    skip_fetch: bool = False
+    force_promote: bool = False
+    background: bool = False
+
+
 @app.get("/health")
 async def health_check() -> dict[str, Any]:
     redis_status = await redis_cache.ping()
     neon_status = await neon_db.ping()
     latest_run = await neon_db.get_latest_model_run()
+    retrain_state = load_retrain_state()
 
     return {
         "status": "ok",
@@ -139,6 +241,15 @@ async def health_check() -> dict[str, Any]:
         "model": {
             **weather_ml_model.metadata,
             "latest_db_run": latest_run,
+        },
+        "weather_data_json": get_weather_store_summary(),
+        "weekly_retrain": {
+            "enabled": settings.weekly_retrain_enabled,
+            "interval_days": settings.weekly_retrain_interval_days,
+            "last_run_at": retrain_state.get("last_run_at"),
+            "last_success_at": retrain_state.get("last_success_at"),
+            "next_run_at": retrain_state.get("next_run_at"),
+            "status": retrain_state.get("status"),
         },
         "last_sync_at": get_last_sync_at(),
     }
@@ -321,3 +432,78 @@ async def api_save_notification_settings(
         **public_notification_settings(saved),
         "immediate_notification": immediate_result,
     }
+
+
+# ── ML Admin Endpoints ──
+
+@app.get("/api/ml/status")
+async def api_ml_status(
+    _username: str = Depends(get_current_user),
+) -> dict[str, Any]:
+    retrain_state = load_retrain_state()
+    return {
+        "model": weather_ml_model.metadata,
+        "weather_data_json": get_weather_store_summary(),
+        "retrain_state": retrain_state,
+        "weekly_retrain": {
+            "enabled": settings.weekly_retrain_enabled,
+            "interval_days": settings.weekly_retrain_interval_days,
+            "is_due": is_retrain_due(retrain_state),
+            "running": is_retrain_running() or _retrain_async_lock.locked(),
+        },
+        "training_history": load_training_history(limit=20),
+    }
+
+
+@app.post("/api/ml/retrain")
+async def api_ml_retrain(
+    body: RetrainRequest | None = Body(default=None),
+    username: str = Depends(get_current_user),
+) -> Any:
+    req = body or RetrainRequest()
+    if _retrain_async_lock.locked() or is_retrain_running():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A retrain cycle is already running",
+        )
+    logger.info(
+        "Manual ML retrain requested by %s (fast=%s, skip_fetch=%s, force_promote=%s, background=%s)",
+        username,
+        req.fast,
+        req.skip_fetch,
+        req.force_promote,
+        req.background,
+    )
+    if req.background:
+        await _retrain_async_lock.acquire()
+        task = asyncio.create_task(
+            _execute_retrain_holding_lock(
+                fast=req.fast,
+                skip_fetch=req.skip_fetch,
+                force_promote=req.force_promote,
+            )
+        )
+        _retrain_background_tasks.add(task)
+        task.add_done_callback(_on_background_retrain_done)
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={"status": "started", "background": True},
+        )
+
+    try:
+        return await _run_retrain_and_invalidate(
+            fast=req.fast,
+            skip_fetch=req.skip_fetch,
+            force_promote=req.force_promote,
+        )
+    except RetrainAlreadyRunningError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        logger.exception("Manual ML retrain failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Retrain cycle failed: {exc}",
+        ) from exc

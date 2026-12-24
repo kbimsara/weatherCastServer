@@ -111,5 +111,24 @@ class RedisCache:
         except Exception as exc:
             logger.warning("Redis release_lock failed for %s: %s", key, exc)
 
+    async def delete_by_prefix(self, prefix: str) -> int:
+        """Delete all keys matching `prefix*` using SCAN to avoid blocking Redis."""
+        if self._client is None:
+            return 0
+        deleted = 0
+        batch: list[str] = []
+        try:
+            async for key in self._client.scan_iter(match=f"{prefix}*", count=100):
+                batch.append(key)
+                if len(batch) >= 100:
+                    deleted += int(await self._client.delete(*batch))
+                    batch.clear()
+            if batch:
+                deleted += int(await self._client.delete(*batch))
+            return deleted
+        except Exception as exc:
+            logger.warning("Redis delete_by_prefix failed for %s: %s", prefix, exc)
+            return deleted
+
 
 redis_cache = RedisCache()

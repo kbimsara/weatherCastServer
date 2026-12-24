@@ -33,6 +33,14 @@ FEATURE_COLUMNS: list[str] = [
     "pressure_lag_24h",
     "precip_lag_24h",
     "temp_lag_24h_mean_6h",
+    "temp_lag_48h",
+    "temp_delta_24h_to_48h",
+    "temp_lag_24h_min_24h",
+    "temp_lag_24h_max_24h",
+    "temp_lag_24h_std_24h",
+    "humidity_lag_24h_mean_6h",
+    "pressure_delta_24h_to_48h",
+    "precip_lag_24h_sum_24h",
 ]
 
 
@@ -42,11 +50,21 @@ def build_feature_frame(
     longitude: float,
 ) -> pd.DataFrame:
     """
-    Build deterministic 24-hour lag + Sri Lankan monsoon + cyclic features.
+    Build deterministic 24h/48h lag + Sri Lankan monsoon + cyclic features.
     Expects columns: time, temperature_2m, relative_humidity_2m, wind_speed_10m,
     surface_pressure, precipitation.
     """
     frame = df.copy()
+    for col in (
+        "temperature_2m",
+        "relative_humidity_2m",
+        "wind_speed_10m",
+        "surface_pressure",
+        "precipitation",
+    ):
+        if col in frame.columns:
+            frame[col] = pd.to_numeric(frame[col], errors="coerce")
+
     timestamps = pd.to_datetime(frame["time"])
     hours = timestamps.dt.hour.astype(float)
     doy = timestamps.dt.dayofyear.astype(float)
@@ -76,6 +94,27 @@ def build_feature_frame(
         frame["temp_lag_24h"].rolling(window=6, min_periods=1).mean()
     )
 
+    # Extended leak-free 48h lag and rolling trend features
+    frame["temp_lag_48h"] = frame["temperature_2m"].shift(48)
+    frame["temp_delta_24h_to_48h"] = frame["temp_lag_24h"] - frame["temp_lag_48h"]
+    frame["temp_lag_24h_min_24h"] = (
+        frame["temp_lag_24h"].rolling(window=24, min_periods=1).min()
+    )
+    frame["temp_lag_24h_max_24h"] = (
+        frame["temp_lag_24h"].rolling(window=24, min_periods=1).max()
+    )
+    frame["temp_lag_24h_std_24h"] = (
+        frame["temp_lag_24h"].rolling(window=24, min_periods=1).std().fillna(0.0)
+    )
+    frame["humidity_lag_24h_mean_6h"] = (
+        frame["humidity_lag_24h"].rolling(window=6, min_periods=1).mean()
+    )
+    pressure_lag_48h = frame["surface_pressure"].shift(48)
+    frame["pressure_delta_24h_to_48h"] = frame["pressure_lag_24h"] - pressure_lag_48h
+    frame["precip_lag_24h_sum_24h"] = (
+        frame["precip_lag_24h"].rolling(window=24, min_periods=1).sum()
+    )
+
     return frame
 
 
@@ -87,6 +126,7 @@ class WeatherMLModel:
     def __init__(self, model_path: Path | None = None) -> None:
         self.model_path = model_path or settings.model_path
         self._model: Any | None = None
+        self._feature_columns: list[str] = list(FEATURE_COLUMNS)
         self._metadata: dict[str, Any] = self._fallback_metadata(
             "Open-Meteo Baseline (No ML Artifact)"
         )
@@ -109,9 +149,15 @@ class WeatherMLModel:
             "improvement_pct": None,
             "sample_count": None,
             "dataset_source": None,
+            "json_path": None,
+            "json_records": None,
+            "feature_columns": [],
+            "feature_count": 0,
             "days_back": None,
             "districts_used": None,
             "date_range": None,
+            "promoted": None,
+            "promotion_reason": None,
             "comparison": None,
         }
         if error is not None:
@@ -125,6 +171,7 @@ class WeatherMLModel:
                 self.model_path,
             )
             self._model = None
+            self._feature_columns = list(FEATURE_COLUMNS)
             self._metadata = self._fallback_metadata("Open-Meteo Baseline (No ML Artifact)")
             self._loaded_mtime_ns = None
             self.loaded = False
@@ -135,6 +182,12 @@ class WeatherMLModel:
             bundle = joblib.load(self.model_path)
             if isinstance(bundle, dict) and "model" in bundle:
                 self._model = bundle["model"]
+                raw_features = bundle.get("feature_columns")
+                if isinstance(raw_features, (list, tuple)) and raw_features:
+                    self._feature_columns = [str(col) for col in raw_features]
+                else:
+                    self._feature_columns = list(FEATURE_COLUMNS)
+
                 mae = bundle.get("mae")
                 rmse = bundle.get("rmse")
                 baseline_mae = bundle.get("baseline_mae")
@@ -166,13 +219,20 @@ class WeatherMLModel:
                     "improvement_pct": bundle.get("improvement_pct", mae_imp),
                     "sample_count": bundle.get("sample_count"),
                     "dataset_source": bundle.get("dataset_source"),
+                    "json_path": bundle.get("json_path"),
+                    "json_records": bundle.get("json_records"),
+                    "feature_columns": list(self._feature_columns),
+                    "feature_count": len(self._feature_columns),
                     "days_back": bundle.get("days_back"),
                     "districts_used": bundle.get("districts_used"),
                     "date_range": bundle.get("date_range"),
+                    "promoted": bundle.get("promoted"),
+                    "promotion_reason": bundle.get("promotion_reason"),
                     "comparison": comparison,
                 }
             else:
                 self._model = bundle
+                self._feature_columns = list(FEATURE_COLUMNS)
                 self._metadata = {
                     "model_name": "XGBoost 24h Temp Regressor",
                     "mode": "xgboost",
@@ -186,19 +246,30 @@ class WeatherMLModel:
                     "improvement_pct": None,
                     "sample_count": None,
                     "dataset_source": None,
+                    "json_path": None,
+                    "json_records": None,
+                    "feature_columns": list(self._feature_columns),
+                    "feature_count": len(self._feature_columns),
                     "days_back": None,
                     "districts_used": None,
                     "date_range": None,
+                    "promoted": None,
+                    "promotion_reason": None,
                     "comparison": None,
                 }
 
             self._loaded_mtime_ns = stat.st_mtime_ns
             self.loaded = True
-            logger.info("Loaded ML model artifact from %s", self.model_path)
+            logger.info(
+                "Loaded ML model artifact from %s (%d features)",
+                self.model_path,
+                len(self._feature_columns),
+            )
             return True
         except Exception as exc:
             logger.error("Failed to load ML model artifact %s: %s", self.model_path, exc)
             self._model = None
+            self._feature_columns = list(FEATURE_COLUMNS)
             self._metadata = self._fallback_metadata(
                 "Open-Meteo Baseline (Load Error Fallback)",
                 error=str(exc),
@@ -264,20 +335,45 @@ class WeatherMLModel:
             return baseline_temps
 
         try:
+            active_features = self._feature_columns or FEATURE_COLUMNS
             featured = build_feature_frame(full_hourly_df, latitude=latitude, longitude=longitude)
-            target_rows = featured.iloc[target_indices][FEATURE_COLUMNS].copy()
-            # Backfill any edge NaNs cleanly from column medians or baseline values
-            for col in FEATURE_COLUMNS:
+            missing_cols = [col for col in active_features if col not in featured.columns]
+            if missing_cols:
+                raise ValueError(f"Missing required feature columns: {missing_cols}")
+
+            target_rows = featured.iloc[target_indices][active_features].copy()
+            # Backfill any edge NaNs cleanly from column medians or zero
+            for col in active_features:
                 if target_rows[col].isna().any():
-                    fallback_val = (
-                        float(featured[col].dropna().median())
-                        if not featured[col].dropna().empty
-                        else 0.0
-                    )
+                    non_null = featured[col].dropna()
+                    fallback_val = float(non_null.median()) if not non_null.empty else 0.0
+                    if not math.isfinite(fallback_val):
+                        fallback_val = 0.0
                     target_rows[col] = target_rows[col].fillna(fallback_val)
 
             preds = self._model.predict(target_rows)
-            return [round(float(val), 2) for val in preds]
+            if len(preds) != len(baseline_temps):
+                raise ValueError(
+                    f"Prediction count mismatch: got {len(preds)}, expected {len(baseline_temps)}"
+                )
+            results: list[float] = []
+            for idx, val in enumerate(preds):
+                try:
+                    num = float(val)
+                except (TypeError, ValueError):
+                    results.append(baseline_temps[idx])
+                    continue
+                if math.isfinite(num):
+                    results.append(round(num, 2))
+                else:
+                    logger.warning(
+                        "Non-finite ML prediction (%r) at offset %d; using baseline %.2f",
+                        val,
+                        idx,
+                        baseline_temps[idx],
+                    )
+                    results.append(baseline_temps[idx])
+            return results
         except Exception as exc:
             logger.warning("ML inference failed; falling back to baseline: %s", exc)
             return baseline_temps

@@ -49,11 +49,16 @@ services:
       NEON_CACHE_TTL_SECONDS: ${NEON_CACHE_TTL_SECONDS:-3600}
       SYNC_INTERVAL_SECONDS: ${SYNC_INTERVAL_SECONDS:-3600}
       MODEL_PATH: ${MODEL_PATH:-/app/models/weather_model.joblib}
+      DATA_DIR: ${DATA_DIR:-/app/data}
+      MAX_HISTORY_DAYS: ${MAX_HISTORY_DAYS:-1095}
+      WEEKLY_RETRAIN_ENABLED: ${WEEKLY_RETRAIN_ENABLED:-true}
+      WEEKLY_RETRAIN_INTERVAL_DAYS: ${WEEKLY_RETRAIN_INTERVAL_DAYS:-7}
       AUTO_TRAIN_ON_STARTUP: ${AUTO_TRAIN_ON_STARTUP:-true}
     ports:
       - "8000:8000"
     volumes:
       - ./backend/models:/app/models
+      - ./backend/data:/app/data
     depends_on:
       redis:
         condition: service_healthy

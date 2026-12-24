@@ -16,6 +16,16 @@ def _parse_origins(raw: str | None) -> list[str]:
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
+def _data_dir() -> Path:
+    return Path(os.getenv("DATA_DIR", str(BASE_DIR / "data")))
+
+
+def _parse_bool(raw: str | None, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Settings:
     app_name: str = "Sri Lanka 24-Hour Weather AI"
@@ -57,6 +67,33 @@ class Settings:
         default_factory=lambda: Path(
             os.getenv("MODEL_PATH", str(BASE_DIR / "models" / "weather_model.joblib"))
         )
+    )
+
+    # ── Persistent Data & Weekly Retraining ─────────────────────────────────
+    data_dir: Path = field(default_factory=_data_dir)
+    weather_data_path: Path = field(
+        default_factory=lambda: Path(
+            os.getenv("WEATHER_DATA_PATH", str(_data_dir() / "weather_history.json"))
+        )
+    )
+    training_history_path: Path = field(
+        default_factory=lambda: Path(
+            os.getenv("TRAINING_HISTORY_PATH", str(_data_dir() / "training_history.json"))
+        )
+    )
+    retrain_state_path: Path = field(
+        default_factory=lambda: Path(
+            os.getenv("RETRAIN_STATE_PATH", str(_data_dir() / "retrain_state.json"))
+        )
+    )
+    max_history_days: int = field(
+        default_factory=lambda: max(30, int(os.getenv("MAX_HISTORY_DAYS", "1095")))
+    )
+    weekly_retrain_enabled: bool = field(
+        default_factory=lambda: _parse_bool(os.getenv("WEEKLY_RETRAIN_ENABLED"), default=True)
+    )
+    weekly_retrain_interval_days: int = field(
+        default_factory=lambda: max(1, int(os.getenv("WEEKLY_RETRAIN_INTERVAL_DAYS", "7")))
     )
 
     open_meteo_forecast_url: str = "https://api.open-meteo.com/v1/forecast"
